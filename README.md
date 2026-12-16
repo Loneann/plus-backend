@@ -1,6 +1,14 @@
-# PolyPlus Backend
+# Vexmine+ Backend
 
-This repo contains the code for the [PolyPlus](https://github.com/Polyfrost/PolyPlus) backend.
+The backend of [Vexmine Client](https://lonean.dev) and its companion mod
+[VexminePlus](https://github.com/Loneann/vexmineplus): accounts, friends, chat, parties
+and cosmetics. It runs at `https://plus.lonean.dev`.
+
+This is a fork of Polyfrost's [plus-backend](https://github.com/Polyfrost/plus-backend),
+the backend of PolyPlus. The AGPL licence below requires that players using this service
+can get its source code, including Lonean's changes, and this repository is that source.
+
+See [`DEPLOY.md`](DEPLOY.md) for running it on Coolify.
 
 ## Contributing guide
 

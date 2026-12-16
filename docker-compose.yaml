@@ -1,0 +1,70 @@
+# Vexmine+ on Coolify, with the "Docker Compose" build pack. See DEPLOY.md.
+#
+# Coolify generates every SERVICE_* value on the first deploy and keeps it after
+# that. It asks for each ${NAME:?} value before it deploys at all; ${NAME:-...}
+# values are optional and can be changed under Environment Variables.
+
+services:
+  backend:
+    # Built by .github/workflows/image.yaml on every push to main
+    image: ghcr.io/loneann/plus-backend:latest
+    command: ["serve"]
+    environment:
+      # Routes the domain set in Coolify (https://plus.lonean.dev) to port 8080
+      - SERVICE_URL_BACKEND_8080
+      - DATABASE_URL=postgres://${SERVICE_USER_POSTGRES}:${SERVICE_PASSWORD_POSTGRES}@postgres:5432/${POSTGRES_DB:-vexmineplus}
+      - OIDC_ISSUER=${OIDC_ISSUER:-https://plus.lonean.dev}
+      # Only Coolify's proxy can reach the container, so the address it appends
+      # to X-Forwarded-For is the player's
+      - CLIENT_IP_SOURCE=RightmostXForwardedFor
+      - LINK_HASH_SALT=${SERVICE_PASSWORD_64_LINKSALT}
+      - SETTINGS_PATH=/data/settings.json
+      - RUST_LOG=${RUST_LOG:-info,sqlx=warn}
+      # S3-compatible storage for cosmetics, skins and other uploads, such as a
+      # Cloudflare R2 bucket
+      - S3_BUCKET_NAME=${S3_BUCKET_NAME:?}
+      - S3_BUCKET_REGION=${S3_BUCKET_REGION:-auto}
+      - S3_BUCKET_ENDPOINT=${S3_BUCKET_ENDPOINT:?}
+      - S3_PUBLIC_URL=${S3_PUBLIC_URL:?}
+      - AWS_ACCESS_KEY_ID=${S3_ACCESS_KEY_ID:?}
+      - AWS_SECRET_ACCESS_KEY=${S3_SECRET_ACCESS_KEY:?}
+      # The store stays off until all of these are set
+      - PAYNOW_API_KEY=${PAYNOW_API_KEY:-}
+      - PAYNOW_STORE_ID=${PAYNOW_STORE_ID:-}
+      - PAYNOW_WEBHOOK_SECRET=${PAYNOW_WEBHOOK_SECRET:-}
+      - PAYNOW_RETURN_URL=${PAYNOW_RETURN_URL:-}
+      - PAYNOW_CANCEL_URL=${PAYNOW_CANCEL_URL:-}
+      # Discord account linking stays off until these are set
+      - DISCORD_CLIENT_ID=${DISCORD_CLIENT_ID:-}
+      - DISCORD_CLIENT_SECRET=${DISCORD_CLIENT_SECRET:-}
+      - DISCORD_REDIRECT_URI=${DISCORD_REDIRECT_URI:-}
+    volumes:
+      # settings.json, which staff change from the admin dashboard
+      - backend-data:/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8080/openapi.json"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      - POSTGRES_USER=${SERVICE_USER_POSTGRES}
+      - POSTGRES_PASSWORD=${SERVICE_PASSWORD_POSTGRES}
+      - POSTGRES_DB=${POSTGRES_DB:-vexmineplus}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  backend-data:
+  postgres-data:

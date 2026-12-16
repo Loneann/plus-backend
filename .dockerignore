@@ -1,0 +1,9 @@
+.git
+target
+result
+.direnv
+.local
+.env
+.idea
+settings.json
+scripts/__pycache__

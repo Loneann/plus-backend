@@ -1,6 +1,8 @@
 name: Build with nix
 
-on: [push, pull_request, workflow_dispatch]
+# Manual only on this fork: it pushes to Polyfrost's Cachix cache, which needs
+# their secrets. image.yaml builds the container on every push instead.
+on: [workflow_dispatch]
 permissions:
     actions: write
 jobs:
