@@ -165,28 +165,42 @@ pub(crate) struct ServeArgs {
 		fallback_with(default_bind_addrs)
 	)]
 	pub(crate) bind_addr: Vec<SocketAddr>,
-	/// The PayNow management API key used to create checkouts and products
+	/// The PayNow management API key used to create checkouts and products.
+	/// Without it and a store id the store is off: everything else works, and
+	/// whatever needs PayNow answers that the store isn't set up
 	#[bpaf(
 		long("paynow-api-key"),
 		argument("ARG"),
-		fallback_with(env_required("PAYNOW_API_KEY", "--paynow-api-key"))
+		fallback_with(env_or_empty("PAYNOW_API_KEY"))
 	)]
 	pub(crate) paynow_api_key: String,
 	/// The id of the PayNow store to sell from
-	#[bpaf(long("paynow-store-id"), env("PAYNOW_STORE_ID"))]
+	#[bpaf(
+		long("paynow-store-id"),
+		env("PAYNOW_STORE_ID"),
+		fallback(String::new())
+	)]
 	pub(crate) paynow_store_id: String,
 	/// The PayNow webhook signing secret used to validate webhook signatures
 	#[bpaf(
 		long("paynow-webhook-secret"),
 		argument("ARG"),
-		fallback_with(env_required("PAYNOW_WEBHOOK_SECRET", "--paynow-webhook-secret"))
+		fallback_with(env_or_empty("PAYNOW_WEBHOOK_SECRET"))
 	)]
 	pub(crate) paynow_webhook_secret: String,
 	/// The URL PayNow redirects the buyer to after a successful checkout
-	#[bpaf(long("paynow-return-url"), env("PAYNOW_RETURN_URL"))]
+	#[bpaf(
+		long("paynow-return-url"),
+		env("PAYNOW_RETURN_URL"),
+		fallback(String::new())
+	)]
 	pub(crate) paynow_return_url: String,
 	/// The URL PayNow redirects the buyer to if they cancel checkout
-	#[bpaf(long("paynow-cancel-url"), env("PAYNOW_CANCEL_URL"))]
+	#[bpaf(
+		long("paynow-cancel-url"),
+		env("PAYNOW_CANCEL_URL"),
+		fallback(String::new())
+	)]
 	pub(crate) paynow_cancel_url: String,
 	/// The base URL of the PayNow API, overridable to point at a local stub
 	#[bpaf(
@@ -253,7 +267,7 @@ pub(crate) struct ServeArgs {
 	#[bpaf(
 		long("oidc-issuer"),
 		env("OIDC_ISSUER"),
-		fallback("https://plus.polyfrost.org".to_string())
+		fallback("https://plus.lonean.dev".to_string())
 	)]
 	pub(crate) oidc_issuer: String,
 	#[bpaf(
@@ -355,13 +369,14 @@ pub(crate) struct ServeArgs {
 	#[bpaf(
 		long("support-public-url"),
 		env("SUPPORT_PUBLIC_URL"),
-		fallback(String::from("https://plus.polyfrost.org"))
+		fallback(String::from("https://plus.lonean.dev"))
 	)]
 	pub(crate) support_public_url: String,
 	#[bpaf(
 		long("support-microsoft-client-id"),
 		env("SUPPORT_MICROSOFT_CLIENT_ID"),
-		fallback(String::from("9419b7ee-1448-4d1b-b52a-550d8f36ab56"))
+		// Vexmine Client's Microsoft app, the same one the launcher signs in with
+		fallback(String::from("4258ba73-421a-47cc-85cd-0908bf10c034"))
 	)]
 	pub(crate) support_microsoft_client_id: String,
 	#[bpaf(
@@ -513,14 +528,14 @@ fn parse_cors_origins(value: String) -> Result<Vec<HeaderValue>, InvalidHeaderVa
 
 fn default_cors_origins() -> Result<Vec<HeaderValue>, InvalidHeaderValue> {
 	parse_cors_origins(
-		"https://plus-admin.polyfrost.org,http://localhost:3000".to_owned(),
+		"https://plus-admin.lonean.dev,http://localhost:3000".to_owned(),
 	)
 }
 
 fn default_dashboard_origins() -> Result<Vec<HeaderValue>, InvalidHeaderValue> {
 	// Only production: a staging or local dashboard is the same site as its
 	// backend, so trusting it from production would hand it the prod cookie.
-	parse_cors_origins("https://plus-admin.polyfrost.org".to_owned())
+	parse_cors_origins("https://plus-admin.lonean.dev".to_owned())
 }
 
 fn parse_special_chat_targets(value: String) -> Result<Vec<uuid::Uuid>, uuid::Error> {

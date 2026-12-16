@@ -14,6 +14,8 @@ use zip::ZipArchive;
 use crate::api::support::{github::GitHubApp, versions::at_least};
 
 const MODRINTH_API: &str = "https://api.modrinth.com/v2";
+// TEMPORARY: Vexmine Client still installs Polyfrost's bundles, so its support
+// tooling reads the same feed until Lonean publishes its own
 const BUNDLES_HOST: &str = "https://data-v2.polyfrost.org";
 const BUNDLES_METADATA: &str = "/oneclient/bundles/metadata.json";
 const BUNDLES_MODS: &str = "/oneclient/mods.json";

@@ -74,7 +74,7 @@ impl OauthConfig {
 			let origin = dashboard
 				.first()
 				.and_then(|origin| origin.to_str().ok())
-				.unwrap_or("https://plus-admin.polyfrost.org");
+				.unwrap_or("https://plus-admin.lonean.dev");
 			format!("{}/connect", origin.trim_end_matches('/'))
 		} else {
 			consent_url.trim().to_owned()
@@ -449,7 +449,7 @@ mod tests {
 		assert!(!config.allows(&url("https://example.com/cb")));
 		assert_eq!(
 			config.consent_url,
-			"https://plus-admin.polyfrost.org/connect"
+			"https://plus-admin.lonean.dev/connect"
 		);
 	}
 

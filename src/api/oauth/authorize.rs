@@ -55,7 +55,7 @@ fn error_page(text: &str) -> Response {
 	let page = format!(
 		"<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta \
 		 name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Can't \
-		 connect · Polyfrost</title><style>body{{margin:0;min-height:100vh;display:grid;\
+		 connect · Vexmine</title><style>body{{margin:0;min-height:100vh;display:grid;\
 		 place-items:center;padding:16px;font:16px/1.5 \
 		 system-ui,sans-serif;background:#f4f6fa;color:#141821}}main{{max-width:440px;\
 		 background:#fff;border:1px solid #dde2ec;border-radius:14px;padding:28px \

@@ -82,10 +82,11 @@ fn init_openapi_spec<'a>(
 ) -> TransformOpenApi<'a> {
 	spec.version(&version.document_version())
 		.title(&version.title())
-		.summary("An API used as the backend of the Poly+ mod")
+		.summary("The backend of Vexmine Client and the VexminePlus mod")
 		.description(&format!(
 			"This API provides all the backend services necessary for enabling the \
-			 functionalities of the Poly+ mod, such as storing and serving cosmetic \
+			 functionalities of Vexmine Client and VexminePlus, such as storing and \
+			 serving cosmetic \
 			 information.\n\nThis document only covers the {} endpoints; the other \
 			 versions are documented separately.",
 			version.label()
@@ -95,20 +96,19 @@ fn init_openapi_spec<'a>(
 			url: Some("https://www.gnu.org/licenses/agpl-3.0.html".to_string()),
 			..Default::default()
 		})
-		.tos("https://polyfrost.org/legal/terms/")
+		.tos("https://lonean.dev/legal/terms")
 		.contact(Contact {
-			url: Some("https://polyfrost.org/contact/".to_string()),
-			email: Some("contact@atmofrost.org".to_string()),
+			url: Some("https://lonean.dev/contact".to_string()),
 			..Default::default()
 		})
 		.server(Server {
-			url: "https://plus.polyfrost.org".to_string(),
-			description: Some("The production Poly+ backend".to_string()),
+			url: "https://plus.lonean.dev".to_string(),
+			description: Some("The production Vexmine+ backend".to_string()),
 			..Default::default()
 		})
 		.server(Server {
-			url: "https://plus-staging.polyfrost.org".to_string(),
-			description: Some("The staging Poly+ backend".to_string()),
+			url: "https://plus-staging.lonean.dev".to_string(),
+			description: Some("The staging Vexmine+ backend".to_string()),
 			..Default::default()
 		})
 		.server(Server {

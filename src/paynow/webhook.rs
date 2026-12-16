@@ -25,6 +25,8 @@ pub(crate) enum WebhookError {
 	Stale,
 	#[error("signature mismatch")]
 	Mismatch,
+	#[error("no webhook secret is set, so the store is off")]
+	NoSecret,
 }
 
 /// `body` must be the raw request bytes: re-serialising the JSON changes
@@ -35,6 +37,11 @@ pub(crate) fn verify(
 	body: &[u8],
 	now_ms: i64,
 ) -> Result<(), WebhookError> {
+	// Anyone can sign with an empty key, which would let a forged order grant
+	// cosmetics while the store isn't set up
+	if secret.is_empty() {
+		return Err(WebhookError::NoSecret);
+	}
 	let timestamp = headers
 		.get(TIMESTAMP_HEADER)
 		.and_then(|value| value.to_str().ok())
@@ -125,6 +132,18 @@ mod tests {
 		let timestamp = NOW.to_string();
 		let headers = headers(Some(&timestamp), Some(&signature(&timestamp, BODY)));
 		assert!(verify(SECRET, &headers, BODY, NOW).is_ok());
+	}
+
+	#[test]
+	fn rejects_everything_without_a_secret() {
+		let timestamp = NOW.to_string();
+		let unkeyed =
+			STANDARD.encode(sign(b"", &timestamp, BODY).finalize().into_bytes());
+		let headers = headers(Some(&timestamp), Some(&unkeyed));
+		assert!(matches!(
+			verify(b"", &headers, BODY, NOW),
+			Err(WebhookError::NoSecret)
+		));
 	}
 
 	#[test]

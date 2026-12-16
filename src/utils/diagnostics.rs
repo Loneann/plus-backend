@@ -10,19 +10,24 @@ use std::{
 use jemalloc_pprof::PROF_CTL;
 #[cfg(all(tokio_unstable, target_os = "linux"))]
 use tokio::runtime::Handle;
+#[cfg(unix)]
 use tokio::signal::unix::{SignalKind, signal};
 #[cfg(target_os = "linux")]
 use tokio::task::block_in_place;
 #[cfg(target_os = "linux")]
 use tracing::info;
+#[cfg(unix)]
 use tracing::warn;
 
 /// SIGUSR1 writes a task dump grouped by await point, SIGUSR2 a jemalloc heap
-/// profile, both into the temp directory.
+/// profile, both into the temp directory. Other systems have no such signals,
+/// which only matters for building and checking there.
 pub(crate) fn spawn_signal_dumps() {
+	#[cfg(unix)]
 	tokio::spawn(dump_on_signals());
 }
 
+#[cfg(unix)]
 async fn dump_on_signals() {
 	let (Ok(mut tasks), Ok(mut heap)) = (
 		signal(SignalKind::user_defined1()),
@@ -70,7 +75,7 @@ async fn write_task_dump() {
 	write_report("tasks.txt", report.as_bytes());
 }
 
-#[cfg(not(all(tokio_unstable, target_os = "linux")))]
+#[cfg(all(unix, not(all(tokio_unstable, target_os = "linux"))))]
 async fn write_task_dump() {
 	warn!("Task dumps need a Linux build with --cfg tokio_unstable");
 }
@@ -93,7 +98,7 @@ async fn write_heap_profile() {
 	}
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(unix, not(target_os = "linux")))]
 async fn write_heap_profile() {
 	warn!("Heap profiles are only available on Linux");
 }

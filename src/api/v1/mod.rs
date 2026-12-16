@@ -37,7 +37,9 @@ pub(super) async fn setup_router() -> ApiRouter<ApiState> {
 	ApiRouter::new()
 		.nest("/checkout", paynow::checkout_router().await)
 		.nest("/paynow", paynow::webhook_router().await)
-		.nest("/oneclient", oneclient::router())
+		// Vexmine Client's instance sharing. Polyfrost's backend serves the same
+		// routes under `/oneclient` for OneClient
+		.nest("/vexmine", oneclient::router())
 		.nest("/social", social::v1_router())
 		.nest("/groups", groups::v1_router())
 		.merge(discounts::router())

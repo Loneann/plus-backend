@@ -2616,7 +2616,7 @@ async fn handle_packet(
 #[derive(Debug, serde::Deserialize)]
 struct EndpointQuery {
 	/// Listen as a player who delegated their chats to the caller. Browsers
-	/// can't set `x-polyplus-act-as` on a websocket, so it goes here instead.
+	/// can't set `x-vexmineplus-act-as` on a websocket, so it goes here instead.
 	act_as: Option<Uuid>,
 	client: Option<String>,
 }

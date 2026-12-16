@@ -121,7 +121,7 @@ const BONUS_PREVIEWS_PER_WINDOW: u32 = 30;
 const COLOR_SLOT_SCANS: u64 = 10_000;
 const ASSET_FETCH_TIMEOUT: Duration = Duration::from_secs(30);
 
-const USER_AGENT: &str = "PolyPlus Backend";
+const USER_AGENT: &str = "Vexmine+ Backend";
 
 #[derive(Debug, Clone)]
 pub(super) struct ApiState(Arc<ApiStateInner>);
@@ -440,12 +440,19 @@ impl ApiState {
 
 impl PayNowApiState {
 	fn new(args: &ServeArgs) -> Self {
+		let client = PayNowClient::new(
+			&args.paynow_api_base,
+			&args.paynow_store_id,
+			&args.paynow_api_key,
+		);
+		if !client.is_configured() {
+			warn!(
+				"PAYNOW_API_KEY or PAYNOW_STORE_ID is unset, so the store and priced \
+				 cosmetics are off"
+			);
+		}
 		PayNowApiState {
-			client: PayNowClient::new(
-				&args.paynow_api_base,
-				&args.paynow_store_id,
-				&args.paynow_api_key,
-			),
+			client,
 			webhook_secret: args.paynow_webhook_secret.as_str().into(),
 			return_url: args.paynow_return_url.clone(),
 			cancel_url: args.paynow_cancel_url.clone(),

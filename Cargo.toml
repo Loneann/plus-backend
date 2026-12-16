@@ -3,7 +3,7 @@ members = [".", "database/*"]
 
 [workspace.package]
 edition = "2024"
-repository = "https://github.com/Polyfrost/plus-backend"
+repository = "https://github.com/Loneann/plus-backend"
 
 [workspace.dependencies]
 serde = { version = "1.0.219", features = ["derive"] }

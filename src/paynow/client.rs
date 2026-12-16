@@ -32,6 +32,8 @@ pub(crate) enum PayNowError {
 	},
 	#[error("Unable to decode PayNow response: {0}")]
 	Decode(#[source] serde_json::Error),
+	#[error("The store isn't set up: PayNow has no API key or store id")]
+	NotConfigured,
 }
 
 impl PayNowError {
@@ -106,6 +108,12 @@ impl PayNowClient {
 
 	pub(crate) fn store_id(&self) -> &str {
 		&self.store_id
+	}
+
+	/// Whether there is a store to talk to. Without one every request fails
+	/// with [`PayNowError::NotConfigured`] before anything is sent.
+	pub(crate) fn is_configured(&self) -> bool {
+		!self.api_key.is_empty() && !self.store_id.is_empty()
 	}
 
 	fn url(&self, suffix: &str) -> String {
@@ -224,6 +232,9 @@ impl PayNowClient {
 		retry: Retry,
 		customer: Option<Customer<'_>>,
 	) -> Result<Vec<u8>, PayNowError> {
+		if !self.is_configured() {
+			return Err(PayNowError::NotConfigured);
+		}
 		let customer = customer.unwrap_or_default();
 		// Headers are left out: they carry the API key.
 		debug!(
@@ -310,7 +321,7 @@ fn should_retry(error: &PayNowError, retry: Retry) -> bool {
 					|| *status == StatusCode::REQUEST_TIMEOUT
 					|| *status == StatusCode::TOO_MANY_REQUESTS)
 		}
-		PayNowError::Decode(_) => false,
+		PayNowError::Decode(_) | PayNowError::NotConfigured => false,
 	}
 }
 

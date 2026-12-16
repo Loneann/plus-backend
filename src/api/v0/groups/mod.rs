@@ -22,7 +22,8 @@ use crate::api::{
 	v0::account::{AuthenticatedPlayer, TokenAccess},
 };
 
-pub(crate) const ACT_AS_HEADER: &str = "x-polyplus-act-as";
+/// VexminePlus sends this name; Polyfrost's PolyPlus sends `x-polyplus-act-as`
+pub(crate) const ACT_AS_HEADER: &str = "x-vexmineplus-act-as";
 
 /// A Special Chat group: a plain group nobody owns or named.
 pub(crate) fn is_special(group: &groups::Model) -> bool {
@@ -154,7 +155,7 @@ impl FromRequestParts<ApiState> for OwnPlayer {
 		if parts.headers.contains_key(ACT_AS_HEADER) {
 			return Err((
 				StatusCode::BAD_REQUEST,
-				"This route doesn't support x-polyplus-act-as",
+				"This route doesn't support x-vexmineplus-act-as",
 			)
 				.into_response());
 		}
