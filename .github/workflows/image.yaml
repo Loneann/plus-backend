@@ -6,6 +6,11 @@ name: Container image
 on:
   push:
     branches: [main]
+    # The image doesn't contain these, so changing only them needs no new build
+    paths-ignore:
+      - '*.md'
+      - docker-compose.yaml
+      - .env.example
   workflow_dispatch:
 
 permissions:
