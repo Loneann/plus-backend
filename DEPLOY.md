@@ -62,6 +62,7 @@ the new image.
 | --- | --- |
 | Store and priced cosmetics | `PAYNOW_API_KEY`, `PAYNOW_STORE_ID`, `PAYNOW_WEBHOOK_SECRET`, `PAYNOW_RETURN_URL`, `PAYNOW_CANCEL_URL` |
 | Discord account linking | `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, `DISCORD_REDIRECT_URI` |
+| Welcome chat in Social | `SPECIAL_CHAT_TARGETS` (Minecraft UUIDs), `SPECIAL_CHAT_AUTO_REPLY` (the message) |
 | Support tickets | `MESSAGE_ENCRYPTION_KEYS`, `MESSAGE_ENCRYPTION_KEY_ID` |
 | World hosting and party voice | `EOS_TRUSTED_CLIENT_ID`, `EOS_TRUSTED_CLIENT_SECRET`, `EOS_DEPLOYMENT_ID` |
 | Instance cloud sync | `ONECLIENT_SYNC_BUCKET`, a second, private bucket |

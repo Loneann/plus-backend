@@ -38,6 +38,11 @@ services:
       - DISCORD_CLIENT_ID=${DISCORD_CLIENT_ID:-}
       - DISCORD_CLIENT_SECRET=${DISCORD_CLIENT_SECRET:-}
       - DISCORD_REDIRECT_URI=${DISCORD_REDIRECT_URI:-}
+      # The welcome chat each player gets in Social stays off until these are set.
+      # Set both: the Minecraft UUIDs it comes from, separated by commas, and the
+      # message the first of them sends
+      - SPECIAL_CHAT_TARGETS=${SPECIAL_CHAT_TARGETS:-}
+      - SPECIAL_CHAT_AUTO_REPLY=${SPECIAL_CHAT_AUTO_REPLY:-}
     volumes:
       # settings.json, which staff change from the admin dashboard
       - backend-data:/data
