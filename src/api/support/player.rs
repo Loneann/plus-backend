@@ -1,4 +1,8 @@
-use std::{collections::HashMap, mem, slice, sync::Arc};
+use std::{
+	collections::{HashMap, HashSet},
+	slice,
+	sync::Arc
+};
 
 use aide::{
 	axum::{
@@ -50,14 +54,19 @@ use sea_orm::{
 	Condition,
 	ConnectionTrait,
 	DatabaseTransaction,
+	DbBackend,
+	DbErr,
 	EntityTrait,
+	FromQueryResult,
 	PaginatorTrait,
 	QueryFilter,
 	QueryOrder,
 	QuerySelect,
 	QueryTrait,
 	Set,
+	Statement,
 	TransactionTrait,
+	Value as SqlValue,
 	sea_query::Expr
 };
 use serde::{Deserialize, Serialize};
@@ -73,11 +82,8 @@ use crate::{
 			SupportError,
 			SupportResult,
 			attachments,
-			bridge::{announce_settled, slot_moved},
-			choices,
 			contacts,
 			copy,
-			discord,
 			events,
 			incidents::IncidentChoice,
 			intake::{self, ClientTicket, ContactMessage, Context, Landing, TicketDetails},
@@ -90,9 +96,13 @@ use crate::{
 			rules,
 			settings::SupportSettings,
 			solve_check::{self, Choice, Solved},
-			tickets
+			tickets,
+			versions::same_version
 		},
-		v0::{account::AuthenticationExtractor, websocket::structs::ClientBoundPacket}
+		v0::{
+			account::{AuthenticationExtractor, Impersonated},
+			websocket::structs::ClientBoundPacket
+		}
 	},
 	database::DatabaseUserExt,
 	utils::encryption::MessageCipher
@@ -194,7 +204,6 @@ pub(super) struct TicketSummary {
 	status: SupportTicketStatus,
 	resolution: Option<SupportResolution>,
 	resolution_label: Option<&'static str>,
-	slot: Option<i16>,
 	source: SupportChannel,
 	unread: u64,
 	rating: Option<i16>,
@@ -223,7 +232,6 @@ impl TicketSummary {
 			status: ticket.status,
 			resolution: ticket.resolution,
 			resolution_label: realtime::resolution_label(ticket.resolution),
-			slot: ticket.slot,
 			source: ticket.source,
 			unread,
 			rating: ticket.rating,
@@ -261,6 +269,115 @@ impl PlayerIssueState {
 	}
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum IssueProgress {
+	Filed,
+	InProgress,
+	FixComing,
+	Fixed,
+	NotPlanned
+}
+
+impl IssueProgress {
+	fn of(issue: &support_issues::Model, pr_active: bool, fix_out: bool) -> Self {
+		match issue.state {
+			SupportIssueState::ClosedNotPlanned => Self::NotPlanned,
+			SupportIssueState::Open | SupportIssueState::Draft if pr_active => Self::InProgress,
+			SupportIssueState::Open | SupportIssueState::Draft => Self::Filed,
+			_ if fix_out => Self::Fixed,
+			_ if issue.fixed_in_version.is_some() => Self::FixComing,
+			_ if pr_active => Self::InProgress,
+			_ => Self::Filed
+		}
+	}
+
+	fn has_fix(self) -> bool { matches!(self, Self::FixComing | Self::Fixed) }
+}
+
+const ACTIVE_PR_SQL: &str = "SELECT i.id FROM support_issues i WHERE i.id = ANY($1) AND \
+                             CASE WHEN EXISTS (SELECT 1 FROM github_issues t WHERE \
+                             t.support_issue_id = i.id AND t.gone_at IS NULL) THEN \
+                             EXISTS (SELECT 1 FROM github_issues g JOIN github_issue_prs \
+                             p ON p.issue_id = g.id WHERE g.support_issue_id = i.id AND \
+                             g.gone_at IS NULL AND p.state IN ('open', 'draft', \
+                             'merged')) ELSE coalesce(i.pr_state IN ('open', 'draft', \
+                             'merged'), false) END";
+const FIX_OUT_SQL: &str = "SELECT w.issue_id AS id, nullif(w.version, '') AS told, \
+                           i.fixed_in_version AS fixed FROM support_release_watches w \
+                           JOIN support_issues i ON i.id = w.issue_id WHERE w.ticket_id \
+                           = $1 AND w.issue_id = ANY($2) AND w.source = 'issue' AND \
+                           w.fired_at >= i.closed_at AND (i.fixed_in_version IS NOT NULL \
+                           OR w.version = '') AND EXISTS (SELECT 1 FROM support_events \
+                           f WHERE f.ticket_id = w.ticket_id AND f.kind = \
+                           'release_watch' AND f.data->>'action' = 'fired' AND \
+                           f.data->>'watch_id' = w.id::text AND (f.data->>'delivered' = \
+                           'true' OR f.data->>'skipped' = 'duplicate')) UNION SELECT \
+                           i.id, n.fixed_in_version, i.fixed_in_version FROM \
+                           support_issues i JOIN support_incidents n ON \
+                           rtrim(lower(trim(n.github_issue_url)), '/') = \
+                           rtrim(lower(i.url), '/') JOIN support_events e ON \
+                           e.data->>'incident_id' = n.id::text \
+                           WHERE i.id = ANY($2) AND e.ticket_id = $1 AND e.kind = \
+                           'incident' AND e.data->>'action' = 'fix_sent' AND \
+                           e.created_at >= i.closed_at";
+
+#[derive(Debug, FromQueryResult)]
+struct IssueIdRow {
+	id: Uuid
+}
+
+async fn issue_ids(
+	db: &impl ConnectionTrait,
+	sql: &str,
+	values: Vec<SqlValue>
+) -> Result<HashSet<Uuid>, DbErr> {
+	Ok(
+		IssueIdRow::find_by_statement(Statement::from_sql_and_values(
+			DbBackend::Postgres,
+			sql,
+			values
+		))
+		.all(db)
+		.await?
+		.into_iter()
+		.map(|row| row.id)
+		.collect()
+	)
+}
+
+#[derive(Debug, FromQueryResult)]
+struct FixOutRow {
+	id: Uuid,
+	told: Option<String>,
+	fixed: Option<String>
+}
+
+async fn fixes_out(
+	db: &impl ConnectionTrait,
+	ticket_id: Uuid,
+	ids: Vec<Uuid>
+) -> Result<HashSet<Uuid>, DbErr> {
+	Ok(
+		FixOutRow::find_by_statement(Statement::from_sql_and_values(
+			DbBackend::Postgres,
+			FIX_OUT_SQL,
+			[ticket_id.into(), ids.into()]
+		))
+		.all(db)
+		.await?
+		.into_iter()
+		.filter(|row| {
+			row.told
+				.as_deref()
+				.zip(row.fixed.as_deref())
+				.is_none_or(|(told, fixed)| same_version(told, fixed))
+		})
+		.map(|row| row.id)
+		.collect()
+	)
+}
+
 #[derive(Debug, Serialize, JsonSchema)]
 pub(super) struct PlayerIssue {
 	id: Uuid,
@@ -269,15 +386,23 @@ pub(super) struct PlayerIssue {
 	url: Option<String>,
 	title: String,
 	state: PlayerIssueState,
+	progress: IssueProgress,
+	fix_version: Option<String>,
 	fixed_in_version: Option<String>,
 	fixed_mod_id: Option<String>,
 	message_id: Option<i64>
 }
 
 impl PlayerIssue {
-	fn of(issue: support_issues::Model, message_id: Option<i64>) -> Option<Self> {
+	fn of(
+		issue: support_issues::Model,
+		message_id: Option<i64>,
+		progress: IssueProgress
+	) -> Option<Self> {
 		Some(Self {
 			state: PlayerIssueState::of(issue.state)?,
+			progress,
+			fix_version: issue.fixed_in_version.clone().filter(|_| progress.has_fix()),
 			id: issue.id,
 			repo: issue.repo,
 			number: issue.number,
@@ -303,6 +428,15 @@ async fn player_issues(
 		.order_by_asc(support_issues::Column::CreatedAt)
 		.all(db)
 		.await?;
+	let ids: Vec<Uuid> = issues.iter().map(|issue| issue.id).collect();
+	let (pr_active, fix_out) = if ids.is_empty() {
+		(HashSet::new(), HashSet::new())
+	} else {
+		(
+			issue_ids(db, ACTIVE_PR_SQL, vec![ids.clone().into()]).await?,
+			fixes_out(db, ticket_id, ids).await?
+		)
+	};
 	let mut unshared: Vec<&str> = issues
 		.iter()
 		.filter_map(|issue| issue.url.as_deref())
@@ -339,7 +473,12 @@ async fn player_issues(
 		.into_iter()
 		.filter_map(|issue| {
 			let message_id = issue.url.as_ref().and_then(|url| shared.get(url).copied());
-			PlayerIssue::of(issue, message_id)
+			let progress = IssueProgress::of(
+				&issue,
+				pr_active.contains(&issue.id),
+				fix_out.contains(&issue.id)
+			);
+			PlayerIssue::of(issue, message_id, progress)
 		})
 		.collect())
 }
@@ -472,8 +611,9 @@ struct PlayerSettings {
 }
 
 fn discord_bot_url(state: &ApiState) -> Option<String> {
-	(1..=3)
-		.find_map(|slot| state.support_runtime.bot_user_id(slot))
+	state
+		.support_runtime
+		.bot_user_id()
 		.map(|bot| format!("https://discord.com/users/{bot}"))
 }
 
@@ -609,9 +749,10 @@ pub(super) fn router() -> ApiRouter<ApiState> {
 				open_in_discord,
 				doc(
 					"openSupportTicketInDiscord",
-					"The DM link for the ticket's support bot",
-					"`409 discord_not_linked` without a Discord link, `409 no_slot` \
-					 while the ticket waits for a slot."
+					"The DM link for the support bot",
+					"Also makes this the ticket the player's Discord messages go to. \
+					 `409 discord_not_linked` without a Discord link, `409 closed` for a \
+					 closed ticket."
 				)
 			)
 		)
@@ -1083,7 +1224,7 @@ async fn create_ticket(
 		)
 		.await;
 	}
-	let opened = match intake::open_from_client(&txn, &context, ClientTicket {
+	let opening = match intake::open_from_client(&txn, &context, ClientTicket {
 		details,
 		content: &body.content,
 		attachments: body.attachment_ids.len(),
@@ -1092,10 +1233,9 @@ async fn create_ticket(
 	})
 	.await?
 	{
-		Ok(opened) => opened,
+		Ok(opening) => opening,
 		Err(refusal) => return Err(refusal.into_game_error(settings))
 	};
-	let opening = opened.opening;
 	let attached = attach(
 		&txn,
 		&state,
@@ -1105,13 +1245,6 @@ async fn create_ticket(
 		&body.attachment_ids
 	)
 	.await?;
-	let settled = match choices::settle(&txn, &context, opened.orphaned_choices).await {
-		Ok(settled) => settled,
-		Err(error) => {
-			attachments::remove_objects(&state.s3_bucket, &attached.written).await;
-			return Err(error);
-		}
-	};
 	if let Err(error) = txn.commit().await {
 		attachments::remove_objects(&state.s3_bucket, &attached.written).await;
 		return Err(error.into());
@@ -1122,24 +1255,12 @@ async fn create_ticket(
 		.support_runtime
 		.staff_events()
 		.ticket_created(&opening.ticket);
-	state.support_runtime.staff_events().settled(&settled);
-	choices::delete_dropped(&state, &settled.dropped_keys).await;
-
-	if let Some(displaced) = &opened.displaced {
-		state
-			.support_runtime
-			.staff_events()
-			.ticket_updated(displaced);
-		announce_ticket(&state, &player.user, displaced).await;
-	}
-	announce_settled(&state, &player.user, &settled).await;
 	let mut rows = vec![opening.welcome.clone(), opening.first.clone()];
 	rows.extend(opening.greeting.clone());
 	rows.extend(attached.lines);
 	announce_messages(&state, &player.user, &opening.ticket, rows).await;
 	announce_ticket(&state, &player.user, &opening.ticket).await;
 	rules::spawn(&state, &opening.first);
-	rules::spawn_for_settled(&state, &settled);
 	let view = ticket_view(
 		&state.database,
 		cipher,
@@ -1305,7 +1426,6 @@ async fn post_message(
 		author_user_id: Some(player.user.id),
 		channel: player.client.channel(),
 		discord_message_id: None,
-		discord_slot: None,
 		idempotency_key: body.idempotency_key.clone(),
 		queued_at: None,
 		created_at: None
@@ -1315,11 +1435,6 @@ async fn post_message(
 		Landing::Refused(refusal) => return Err(refusal.into_game_error(settings)),
 		landing => landing
 	};
-	if let Landing::FollowUp(follow_up) = &landing
-		&& slot_moved(follow_up)
-	{
-		discord::slot_switch(&txn, cipher, &contact, &follow_up.opening.ticket).await?;
-	}
 	let mut cleanup = Vec::new();
 	let mut written = Vec::new();
 	if let Some(message) = landing.message().cloned() {
@@ -1336,29 +1451,14 @@ async fn post_message(
 		cleanup = attached.cleanup;
 		written = attached.written;
 	}
-	let orphans = match &mut landing {
-		Landing::FollowUp(follow_up) => mem::take(&mut follow_up.orphaned_choices),
-		_ => Vec::new()
-	};
-	let settled = match choices::settle(&txn, &context, orphans).await {
-		Ok(settled) => settled,
-		Err(error) => {
-			attachments::remove_objects(&state.s3_bucket, &written).await;
-			return Err(error);
-		}
-	};
 	if let Err(error) = txn.commit().await {
 		attachments::remove_objects(&state.s3_bucket, &written).await;
 		return Err(error.into());
 	}
 	attachments::purge_cleanup(&state, &cleanup).await;
-	choices::delete_dropped(&state, &settled.dropped_keys).await;
 	state.support_runtime.stream().wake();
 	state.support_runtime.staff_events().landing(&landing);
-	state.support_runtime.staff_events().settled(&settled);
-	announce_settled(&state, &player.user, &settled).await;
 	rules::spawn_for_landing(&state, &landing);
-	rules::spawn_for_settled(&state, &settled);
 	let posted = announce_landing(&state, &player.user, landing).await?;
 	Ok((StatusCode::CREATED, Json(posted)).into_response())
 }
@@ -1378,9 +1478,6 @@ pub(super) async fn announce_landed(
 		}
 		Landing::FollowUp(follow_up) => {
 			let opening = &follow_up.opening;
-			if let Some(displaced) = &follow_up.displaced {
-				announce_ticket(state, user, displaced).await;
-			}
 			if let Some(previous) = &follow_up.previous {
 				announce_ticket(state, user, previous).await;
 			}
@@ -1657,6 +1754,7 @@ async fn delete_message(
 async fn mark_read(
 	State(state): State<ApiState>,
 	player: SupportPlayer,
+	Impersonated(impersonated): Impersonated,
 	Path(path): Path<MessagePath>
 ) -> SupportResult<StatusCode> {
 	let ready = ready(&state, &player).await?;
@@ -1667,6 +1765,9 @@ async fn mark_read(
 		.await?;
 	if exists == 0 {
 		return Err(SupportError::NotFound);
+	}
+	if impersonated.is_some() {
+		return Ok(StatusCode::NO_CONTENT);
 	}
 	messages::mark_read(&state.database, ticket.id, player.user.id, path.message_id)
 		.await?;
@@ -1744,6 +1845,9 @@ pub(super) async fn announce_solved(
 		.messages(&solved.ticket, &solved.lines);
 	if solved.started {
 		runtime.agent_events().solve_check(&solved.ticket);
+	}
+	if let Some(wake) = solved.wake {
+		runtime.agent_events().wake(&solved.ticket, wake);
 	}
 	if let Some(user) = user {
 		announce_messages(state, user, &solved.ticket, solved.lines.clone()).await;
@@ -1823,12 +1927,24 @@ async fn open_in_discord(
 			"Link Discord to open this ticket there."
 		));
 	}
-	let Some(slot) = ticket.slot else {
-		return Err(SupportError::conflict("no_slot", copy::WAITING_FOR_SLOT));
-	};
-	let url = match contacts::dm_channel(&ready.contact, slot) {
+	if ticket.status == SupportTicketStatus::Closed {
+		return Err(SupportError::conflict("closed", "This ticket is closed"));
+	}
+	SupportContacts::update_many()
+		.col_expr(
+			support_contacts::Column::ActiveTicketId,
+			Expr::value(ticket.id)
+		)
+		.col_expr(
+			support_contacts::Column::NewTicketAt,
+			Expr::value(Option::<DateTime<Utc>>::None)
+		)
+		.filter(support_contacts::Column::Id.eq(ready.contact.id))
+		.exec(&state.database)
+		.await?;
+	let url = match ready.contact.discord_dm_channel_id.as_deref() {
 		Some(channel) => format!("https://discord.com/channels/@me/{channel}"),
-		None => match state.support_runtime.bot_user_id(slot) {
+		None => match state.support_runtime.bot_user_id() {
 			Some(bot) => format!("https://discord.com/users/{bot}"),
 			None => return Err(SupportError::Unavailable)
 		}
@@ -1955,4 +2071,74 @@ async fn get_limits(
 		)
 		.await?
 	))
+}
+
+#[cfg(test)]
+mod tests {
+	use std::collections::HashSet;
+
+	use migrations::{Migrator, MigratorTrait};
+	use sea_orm::{ConnectionTrait, Database};
+	use uuid::Uuid;
+
+	use super::fixes_out;
+
+	// Runs against a scratch database when SUPPORT_TEST_DATABASE_URL is set.
+	#[tokio::test]
+	async fn a_fix_is_out_however_its_version_is_written() {
+		let Ok(url) = std::env::var("SUPPORT_TEST_DATABASE_URL") else {
+			return;
+		};
+		let db = Database::connect(url).await.expect("test step");
+		Migrator::up(&db, None).await.expect("test step");
+		let [contact, ticket, project, incident] = [(); 4].map(|()| Uuid::new_v4());
+		let [watched, any_version, in_incident, later, later_incident] =
+			[(); 5].map(|()| Uuid::new_v4());
+		db.execute_unprepared(&format!(
+			"INSERT INTO support_contacts (id, discord_user_id) VALUES ('{contact}', \
+			 '{contact}'); INSERT INTO support_tickets (id, contact_id, source, status) \
+			 VALUES ('{ticket}', '{contact}', 'discord', 'open'); INSERT INTO \
+			 support_projects (id, slug, name) VALUES ('{project}', '{project}', \
+			 'Test'); INSERT INTO support_incidents (id, title, public_message, \
+			 github_issue_url, fixed_in_version) VALUES ('{incident}', 'Crash', 'Crash', \
+			 'https://github.com/test/{incident}', 'v1.3.9'); INSERT INTO support_events \
+			 (ticket_id, kind, data) VALUES ('{ticket}', 'incident', '{{\"action\": \
+			 \"fix_sent\", \"incident_id\": \"{incident}\"}}')"
+		))
+		.await
+		.expect("test step");
+		for (issue, url, fixed, told) in [
+			(watched, watched, "1.3.9+26.4-fabric", Some("v1.3.9")),
+			(any_version, any_version, "1.3.9", Some("")),
+			(in_incident, incident, "1.3.9", None),
+			(later, later, "1.3.10", Some("v1.3.9")),
+			(later_incident, incident, "1.3.10", None)
+		] {
+			db.execute_unprepared(&format!(
+				"INSERT INTO support_issues (id, repo, number, url, title, state, \
+				 fixed_in_version, closed_at) VALUES ('{issue}', 'test/{issue}', 1, \
+				 'https://github.com/test/{url}', 'Crash', 'closed_completed', \
+				 '{fixed}', now() - interval '1 day')"
+			))
+			.await
+			.expect("test step");
+			let Some(told) = told else {
+				continue;
+			};
+			let watch = Uuid::new_v4();
+			db.execute_unprepared(&format!(
+				"INSERT INTO support_release_watches (id, ticket_id, project_id, \
+				 version, source, issue_id, fired_at) VALUES ('{watch}', '{ticket}', \
+				 '{project}', '{told}', 'issue', '{issue}', now()); INSERT INTO \
+				 support_events (ticket_id, kind, data) VALUES ('{ticket}', \
+				 'release_watch', '{{\"action\": \"fired\", \"watch_id\": \"{watch}\", \
+				 \"delivered\": true}}')"
+			))
+			.await
+			.expect("test step");
+		}
+		let ids = vec![watched, any_version, in_incident, later, later_incident];
+		let out = fixes_out(&db, ticket, ids).await.expect("test step");
+		assert_eq!(out, HashSet::from([watched, any_version, in_incident]));
+	}
 }

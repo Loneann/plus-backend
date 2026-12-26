@@ -5,12 +5,12 @@ struct Text {
 	intro: &'static str,
 	help: &'static str,
 	bug: &'static str,
-	send: &'static str,
 	draft: &'static str,
 	hand_back: &'static str,
 	answering: &'static str,
 	handoff_agent: &'static str,
-	handoff_system: &'static str
+	handoff_system: &'static str,
+	crisis: &'static str
 }
 
 const EN: Text = Text {
@@ -20,8 +20,6 @@ const EN: Text = Text {
 	help: "Help articles: {url}",
 	bug: "**Reporting a bug or crash?** Attach your crash log or `latest.log` and a \
 	      screenshot of your mods list.",
-	send: "Our AI assistant, {persona}, answers first, usually within a few minutes. \
-	       Reply \"human\" any time to reach the team.",
 	draft: "Replies may be drafted with AI and are checked by our team before they're \
 	        sent.",
 	hand_back: "{persona}, our AI assistant, is picking this back up. Reply \"human\" \
@@ -29,7 +27,11 @@ const EN: Text = Text {
 	answering: "{persona}, our AI assistant, is answering here. Reply \"human\" any \
 	            time to reach the team.",
 	handoff_agent: "I've passed this to the team. A person will reply here.",
-	handoff_system: "Passed to the team. A person will reply here."
+	handoff_system: "Passed to the team. A person will reply here.",
+	crisis: "If you or someone else is in danger right now, call your local emergency \
+	         number (often 112 or 911). If you're thinking about hurting yourself, \
+	         please talk to someone now. https://findahelpline.com lists free crisis \
+	         lines in your country."
 };
 
 const DE: Text = Text {
@@ -39,8 +41,6 @@ const DE: Text = Text {
 	help: "Hilfeartikel: {url}",
 	bug: "**Du meldest einen Bug oder Absturz?** Häng deinen Crash-Log oder \
 	      `latest.log` und einen Screenshot deiner Modliste an.",
-	send: "Unser KI-Assistent {persona} antwortet zuerst, meist innerhalb weniger \
-	       Minuten. Schreib jederzeit \"Mensch\", um das Team zu erreichen.",
 	draft: "Antworten können mit KI entworfen werden und werden vor dem Senden von \
 	        unserem Team geprüft.",
 	hand_back: "{persona}, unser KI-Assistent, übernimmt hier wieder. Schreib jederzeit \
@@ -49,7 +49,11 @@ const DE: Text = Text {
 	            \"Mensch\", um das Team zu erreichen.",
 	handoff_agent: "Ich habe das an das Team weitergegeben. Ein Mensch antwortet dir \
 	                hier.",
-	handoff_system: "An das Team weitergegeben. Ein Mensch antwortet dir hier."
+	handoff_system: "An das Team weitergegeben. Ein Mensch antwortet dir hier.",
+	crisis: "Wenn du oder jemand anderes gerade in Gefahr ist, ruf den Notruf an (oft \
+	         112 oder 911). Wenn du daran denkst, dir etwas anzutun, sprich bitte jetzt \
+	         mit jemandem. Auf https://findahelpline.com findest du kostenlose \
+	         Krisentelefone in deinem Land."
 };
 
 const ES: Text = Text {
@@ -59,8 +63,6 @@ const ES: Text = Text {
 	help: "Artículos de ayuda: {url}",
 	bug: "**¿Vas a reportar un bug o un crash?** Adjunta tu registro de crash o \
 	      `latest.log` y una captura de tu lista de mods.",
-	send: "Nuestro asistente de IA, {persona}, responde primero, normalmente en pocos \
-	       minutos. Escribe \"humano\" cuando quieras para hablar con el equipo.",
 	draft: "Las respuestas pueden redactarse con IA y nuestro equipo las revisa antes \
 	        de enviarlas.",
 	hand_back: "{persona}, nuestro asistente de IA, retoma esta conversación. Escribe \
@@ -68,7 +70,11 @@ const ES: Text = Text {
 	answering: "{persona}, nuestro asistente de IA, te responde aquí. Escribe \
 	            \"humano\" cuando quieras para hablar con el equipo.",
 	handoff_agent: "Le he pasado esto al equipo. Una persona te responderá aquí.",
-	handoff_system: "Pasado al equipo. Una persona te responderá aquí."
+	handoff_system: "Pasado al equipo. Una persona te responderá aquí.",
+	crisis: "Si tú u otra persona está en peligro ahora mismo, llama al número de \
+	         emergencias de tu país (a menudo 112 o 911). Si estás pensando en hacerte \
+	         daño, habla con alguien ahora, por favor. En https://findahelpline.com hay \
+	         líneas de ayuda gratuitas de tu país."
 };
 
 const FR: Text = Text {
@@ -78,8 +84,6 @@ const FR: Text = Text {
 	help: "Articles d'aide : {url}",
 	bug: "**Tu signales un bug ou un crash ?** Joins ton rapport de crash ou \
 	      `latest.log` et une capture d'écran de ta liste de mods.",
-	send: "Notre assistant IA, {persona}, répond en premier, en général en quelques \
-	       minutes. Écris \"humain\" à tout moment pour joindre l'équipe.",
 	draft: "Les réponses peuvent être rédigées avec l'IA et sont vérifiées par notre \
 	        équipe avant l'envoi.",
 	hand_back: "{persona}, notre assistant IA, reprend la conversation. Écris \
@@ -87,7 +91,12 @@ const FR: Text = Text {
 	answering: "{persona}, notre assistant IA, te répond ici. Écris \"humain\" à tout \
 	            moment pour joindre l'équipe.",
 	handoff_agent: "J'ai transmis ta demande à l'équipe. Une personne te répondra ici.",
-	handoff_system: "Transmis à l'équipe. Une personne te répondra ici."
+	handoff_system: "Transmis à l'équipe. Une personne te répondra ici.",
+	crisis: "Si toi ou quelqu'un d'autre êtes en danger en ce moment, appelle le numéro \
+	         d'urgence de ton pays (souvent le 112 ou le 911). Si tu penses à te faire \
+	         du mal, parle à quelqu'un maintenant, s'il te plaît. \
+	         https://findahelpline.com liste des lignes d'écoute gratuites dans ton \
+	         pays."
 };
 
 const PL: Text = Text {
@@ -97,8 +106,6 @@ const PL: Text = Text {
 	help: "Artykuły pomocy: {url}",
 	bug: "**Zgłaszasz błąd lub crash?** Dołącz crash log lub `latest.log` oraz zrzut \
 	      ekranu listy modów.",
-	send: "Najpierw odpowiada nasz asystent AI, {persona}, zwykle w ciągu kilku minut. \
-	       Napisz \"człowiek\" w dowolnym momencie, aby skontaktować się z zespołem.",
 	draft: "Odpowiedzi mogą być przygotowane z pomocą AI i nasz zespół sprawdza je \
 	        przed wysłaniem.",
 	hand_back: "{persona}, nasz asystent AI, wraca do tej rozmowy. Napisz \"człowiek\" \
@@ -106,7 +113,11 @@ const PL: Text = Text {
 	answering: "{persona}, nasz asystent AI, odpowiada tutaj. Napisz \"człowiek\" w \
 	            dowolnym momencie, aby skontaktować się z zespołem.",
 	handoff_agent: "Przekazuję to zespołowi. Odpowie Ci tutaj człowiek.",
-	handoff_system: "Przekazano zespołowi. Odpowie Ci tutaj człowiek."
+	handoff_system: "Przekazano zespołowi. Odpowie Ci tutaj człowiek.",
+	crisis: "Jeśli Ty lub ktoś inny jest teraz w niebezpieczeństwie, zadzwoń pod \
+	         lokalny numer alarmowy (często 112 lub 911). Jeśli myślisz o zrobieniu \
+	         sobie krzywdy, porozmawiaj z kimś teraz. Na https://findahelpline.com \
+	         znajdziesz bezpłatne telefony zaufania w swoim kraju."
 };
 
 const PT: Text = Text {
@@ -116,8 +127,6 @@ const PT: Text = Text {
 	help: "Artigos de ajuda: {url}",
 	bug: "**Vai relatar um bug ou crash?** Anexe seu log de crash ou `latest.log` e uma \
 	      captura de tela da sua lista de mods.",
-	send: "Nosso assistente de IA, {persona}, responde primeiro, geralmente em poucos \
-	       minutos. Responda \"humano\" a qualquer momento para falar com a equipe.",
 	draft: "As respostas podem ser escritas com IA e são revisadas pela nossa equipe \
 	        antes do envio.",
 	hand_back: "{persona}, nosso assistente de IA, está retomando esta conversa. \
@@ -125,7 +134,11 @@ const PT: Text = Text {
 	answering: "{persona}, nosso assistente de IA, está respondendo aqui. Responda \
 	            \"humano\" a qualquer momento para falar com a equipe.",
 	handoff_agent: "Passei isso para a equipe. Uma pessoa vai responder aqui.",
-	handoff_system: "Passado para a equipe. Uma pessoa vai responder aqui."
+	handoff_system: "Passado para a equipe. Uma pessoa vai responder aqui.",
+	crisis: "Se você ou outra pessoa está em perigo agora, ligue para o número de \
+	         emergência do seu país (geralmente 112 ou 911). Se você está pensando em \
+	         se machucar, fale com alguém agora, por favor. Em \
+	         https://findahelpline.com há linhas de apoio gratuitas no seu país."
 };
 
 const TR: Text = Text {
@@ -135,8 +148,6 @@ const TR: Text = Text {
 	help: "Yardım makaleleri: {url}",
 	bug: "**Bir hata veya çökme mi bildiriyorsun?** Çökme raporunu veya `latest.log` \
 	      dosyanı ve mod listenin ekran görüntüsünü ekle.",
-	send: "Önce yapay zekâ asistanımız {persona} yanıt verir, genellikle birkaç dakika \
-	       içinde. Ekibe ulaşmak için istediğin zaman \"insan\" yaz.",
 	draft: "Yanıtlar yapay zekâ ile hazırlanabilir ve gönderilmeden önce ekibimiz \
 	        tarafından kontrol edilir.",
 	hand_back: "Yapay zekâ asistanımız {persona} konuşmayı yeniden devralıyor. \
@@ -144,7 +155,11 @@ const TR: Text = Text {
 	answering: "Yapay zekâ asistanımız {persona} burada yanıt veriyor. Ekibe ulaşmak \
 	            için istediğin zaman \"insan\" yaz.",
 	handoff_agent: "Bunu ekibe ilettim. Burada bir insan yanıt verecek.",
-	handoff_system: "Ekibe iletildi. Burada bir insan yanıt verecek."
+	handoff_system: "Ekibe iletildi. Burada bir insan yanıt verecek.",
+	crisis: "Sen veya bir başkası şu anda tehlikedeyse bulunduğun yerdeki acil numarayı \
+	         ara (çoğunlukla 112 veya 911). Kendine zarar vermeyi düşünüyorsan lütfen \
+	         hemen biriyle konuş. https://findahelpline.com adresinde ülkendeki \
+	         ücretsiz destek hatlarını bulabilirsin."
 };
 
 const RU: Text = Text {
@@ -154,8 +169,6 @@ const RU: Text = Text {
 	help: "Справочные статьи: {url}",
 	bug: "**Сообщаете об ошибке или вылете?** Прикрепите краш-лог или `latest.log` и \
 	      скриншот списка модов.",
-	send: "Первым отвечает наш ИИ-ассистент {persona}, обычно в течение нескольких \
-	       минут. Напишите \"человек\" в любой момент, чтобы связаться с командой.",
 	draft: "Ответы могут быть подготовлены с помощью ИИ и проверяются нашей командой \
 	        перед отправкой.",
 	hand_back: "{persona}, наш ИИ-ассистент, снова подключается к разговору. Напишите \
@@ -163,7 +176,11 @@ const RU: Text = Text {
 	answering: "{persona}, наш ИИ-ассистент, отвечает здесь. Напишите \"человек\" в \
 	            любой момент, чтобы связаться с командой.",
 	handoff_agent: "Передаю ваш вопрос команде. Здесь вам ответит человек.",
-	handoff_system: "Передано команде. Здесь вам ответит человек."
+	handoff_system: "Передано команде. Здесь вам ответит человек.",
+	crisis: "Если вам или кому-то ещё сейчас угрожает опасность, позвоните по местному \
+	         номеру экстренной помощи (часто 112 или 911). Если вы думаете о том, чтобы \
+	         причинить себе вред, пожалуйста, поговорите с кем-нибудь прямо сейчас. На \
+	         https://findahelpline.com есть бесплатные линии помощи в вашей стране."
 };
 
 fn text(language: Option<&str>) -> &'static Text {
@@ -209,7 +226,7 @@ pub(in crate::api) fn welcome(
 		}
 		AgentMode::Send => {
 			welcome.push_str("\n\n");
-			welcome.push_str(&with_persona(text.send, persona));
+			welcome.push_str(&with_persona(text.answering, persona));
 		}
 	}
 	welcome
@@ -231,9 +248,13 @@ pub(in crate::api) fn handoff_system(language: Option<&str>) -> &'static str {
 	text(language).handoff_system
 }
 
+pub(in crate::api) fn crisis(language: Option<&str>) -> &'static str {
+	text(language).crisis
+}
+
 #[cfg(test)]
 mod tests {
-	use super::{answering, hand_back, handoff_agent, welcome};
+	use super::{answering, crisis, hand_back, handoff_agent, welcome};
 	use crate::api::support::settings::AgentMode;
 
 	#[test]
@@ -245,8 +266,8 @@ mod tests {
 			 message: what happened, what you were doing, and which mod and game \
 			 version.\nHelp articles: https://help.example\n\n**Reporting a bug or \
 			 crash?** Attach your crash log or `latest.log` and a screenshot of your mods \
-			 list.\n\nOur AI assistant, Frost, answers first, usually within a few \
-			 minutes. Reply \"human\" any time to reach the team."
+			 list.\n\nFrost, our AI assistant, is answering here. Reply \"human\" any \
+			 time to reach the team."
 		);
 		let off = welcome(Some("en"), "", AgentMode::Off, "Frost");
 		assert!(!off.contains("AI"));
@@ -268,6 +289,8 @@ mod tests {
 			assert!(welcome(language, "u", AgentMode::Send, "Frost").contains(": u"));
 			assert!(hand_back(language, "Frost").contains("Frost"));
 			assert!(answering(language, "Frost").contains("Frost"));
+			assert!(crisis(language).contains("112"));
+			assert!(crisis(language).contains("https://findahelpline.com "));
 			assert!(!welcome(language, "", AgentMode::Off, "Frost").contains("Frost"));
 		}
 		assert_eq!(

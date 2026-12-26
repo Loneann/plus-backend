@@ -1,3 +1,4 @@
+mod bias;
 mod daily;
 mod gift_code_export;
 mod gift_code_groups;
@@ -5,12 +6,14 @@ mod gift_code_redeem;
 mod gift_code_revoke;
 mod gift_codes;
 mod kinds;
+mod lucky;
 mod requirements;
-mod rewards;
+pub(super) mod rewards;
 
 pub(in crate::api) use gift_code_export::SKIPPED_HEADER as GIFT_CODES_SKIPPED_HEADER;
 pub(in crate::api) use gift_code_groups::resume_gift_code_generation;
 pub(in crate::api) use gift_code_revoke::spawn_revoke_sweeper as spawn_gift_code_revoke_sweeper;
+pub(in crate::api) use lucky::spawn_lucky_drop_sweeper;
 
 use std::{
 	collections::{HashMap, HashSet},
@@ -44,11 +47,11 @@ use uuid::Uuid;
 
 use self::{
 	kinds::EventConfig,
-	requirements::{Progress, progress},
+	requirements::{Measured, Progress, progress},
 	rewards::{Granted, Reward, deliver, grant},
 };
 use crate::api::{
-	ApiState, error_response,
+	ApiState, admin_audit, error_response,
 	permissions::{Require, perm},
 	v0::{
 		account::{AuthenticatedPlayer, ClientKind},
@@ -71,6 +74,8 @@ pub enum EventError {
 	Expired,
 	#[error("That reward was already claimed")]
 	AlreadyClaimed,
+	#[error("That player has no changed odds")]
+	NoBias,
 	#[error("Another event already uses that slug")]
 	SlugTaken,
 	#[error("That reward's requirements are not met yet")]
@@ -112,9 +117,11 @@ impl IntoResponse for EventError {
 		let status = match self {
 			Self::Grant(error) => return error.into_response(),
 			Self::Coupon(error) => return error.into_response(),
-			Self::NotFound | Self::NoSlot | Self::UnknownCode | Self::GroupNotFound => {
-				StatusCode::NOT_FOUND
-			}
+			Self::NotFound
+			| Self::NoSlot
+			| Self::NoBias
+			| Self::UnknownCode
+			| Self::GroupNotFound => StatusCode::NOT_FOUND,
 			Self::Invalid(_)
 			| Self::CodeTooShort(_)
 			| Self::NotYetAvailable
@@ -215,6 +222,7 @@ pub(super) fn router() -> ApiRouter<ApiState> {
 		.api_route("/admin/events/{id}/claims", get_with(self::claims, self::claims_doc))
 		.api_route("/events", get_with(self::active, self::active_doc))
 		.api_route("/events/{id}/claim/{slot}", post_with(self::claim, self::claim_doc))
+		.merge(bias::router())
 		.merge(gift_codes::router())
 		.merge(gift_code_groups::router())
 		.merge(gift_code_export::router())
@@ -239,7 +247,12 @@ fn create_doc(op: TransformOperation) -> TransformOperation {
 			 `schedule.starts_at` until `schedule.ends_at`. Either left out falls \
 			 back to the first opening or the last closing. A \
 			 `daily_rewards` event opens one reward per UTC day for \
-			 `claim_window_hours`. An optional `slug` of lowercase letters, \
+			 `claim_window_hours`. A `lucky_drop` event rolls once per UTC day for \
+			 each player with `min_playtime_seconds` in game that day, winning 1 \
+			 time in `one_in`, from `rolls_from` until `rolls_until`. Only winners \
+			 see the event, and can claim until `claim_window_hours` after rolling \
+			 ends. `biased` applies the multipliers set with `setPlayerBias`. \
+			 An optional `slug` of lowercase letters, \
 			 digits and hyphens gives the event a unique handle clients can \
 			 recognise it by. Requires `MANAGE_EVENTS`.",
 		)
@@ -323,6 +336,7 @@ async fn create(
 		.insert(&state.database)
 		.await
 		.map_err(slug_conflict)?;
+	admin_audit::note_target("event_id", event.id);
 
 	Ok(Json(view(event)?))
 }
@@ -412,10 +426,15 @@ async fn active(
 		.map(|claim| Ok(((claim.event_id, claim.slot), from_value(claim.granted)?)))
 		.collect::<Result<_, EventError>>()?;
 
-	let mut lifetime = HashMap::new();
+	let won = lucky::won(&state.database, player.id, events.iter().map(|event| event.id)).await?;
+
+	let mut measured = Measured::new();
 	let mut views = Vec::with_capacity(events.len());
 	for event in events {
 		let config: EventConfig = from_value(event.config)?;
+		if config.kind.winners_only() && !won.contains(&event.id) {
+			continue;
+		}
 		let mut slots = Vec::new();
 		for slot in config.kind.slots() {
 			let slot = slot.within(event.starts_at, event.ends_at);
@@ -432,7 +451,7 @@ async fn active(
 					player.id,
 					slot.requirements,
 					window,
-					&mut lifetime,
+					&mut measured,
 				)
 				.await?,
 				slot: slot.key,
@@ -471,6 +490,11 @@ async fn claim(
 		.await?
 		.ok_or(EventError::NotFound)?;
 	let config: EventConfig = from_value(event.config)?;
+	if config.kind.winners_only()
+		&& lucky::won(&state.database, player.id, [event.id]).await?.is_empty()
+	{
+		return Err(EventError::NoSlot);
+	}
 	let slot = config
 		.kind
 		.slots()
@@ -486,7 +510,7 @@ async fn claim(
 	}
 	let window = Some((slot.opens_at, now));
 	let progress =
-		progress(&state.database, player.id, slot.requirements, window, &mut HashMap::new()).await?;
+		progress(&state.database, player.id, slot.requirements, window, &mut Measured::new()).await?;
 	if !progress.iter().all(|requirement| requirement.met) {
 		return Err(EventError::RequirementsNotMet);
 	}
@@ -593,6 +617,7 @@ async fn checked_row(
 		return Err(EventError::Invalid("Name must not be empty"));
 	}
 	let slug = slug(body.slug.as_deref())?;
+	body.config.kind.validate().map_err(EventError::Invalid)?;
 
 	let slots = body.config.kind.slots();
 	let mut keys = HashSet::new();

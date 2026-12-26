@@ -25,7 +25,10 @@ use super::{
 };
 use crate::api::{
 	ApiState,
-	support::{github::GitHubError, versions::compare}
+	support::{
+		github::GitHubError,
+		versions::{bare, compare, same_version}
+	}
 };
 
 const NOTES_PER_CHECK: usize = 3;
@@ -60,7 +63,7 @@ pub(super) fn from_modrinth(
 	let mut releases: Vec<Release> = Vec::new();
 	let mut index: HashMap<String, usize> = HashMap::new();
 	for version in versions {
-		let number = version.version_number.trim();
+		let number = version.release();
 		if number.is_empty() {
 			continue;
 		}
@@ -139,16 +142,6 @@ fn newest(mut releases: Vec<Release>) -> Vec<Release> {
 	});
 	releases.truncate(NOTES_PER_CHECK);
 	releases
-}
-
-fn bare(version: &str) -> &str {
-	let version = version.trim();
-	version.strip_prefix(['v', 'V']).unwrap_or(version)
-}
-
-fn same_version(found: &str, version: &str) -> bool {
-	bare(found).eq_ignore_ascii_case(bare(version))
-		|| compare(found, version) == Some(Ordering::Equal)
 }
 
 fn heading(line: &str) -> Option<&str> {
@@ -338,4 +331,61 @@ async fn store(
 		.await?;
 	}
 	Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+	use serde_json::{from_value, json};
+	use uuid::Uuid;
+
+	use super::{super::SOURCE_MODRINTH, from_modrinth, support_projects};
+
+	#[test]
+	fn modrinth_files_group_by_release() {
+		let project = support_projects::Model {
+			id: Uuid::nil(),
+			slug: "polysprint".to_owned(),
+			name: "PolySprint".to_owned(),
+			github_repo: None,
+			release_source: SOURCE_MODRINTH.to_owned(),
+			release_ref: None,
+			in_oneclient_bundles: true,
+			mod_ids: Vec::new(),
+			keywords: Vec::new(),
+			maintainer_ids: Vec::new(),
+			archived: false
+		};
+		let versions = [
+			("1.3.9+26.4-fabric", "26.4", "fabric"),
+			("1.3.9+1.21.1-fabric", "1.21.1", "fabric"),
+			("1.3.9+1.8.9-ornithe", "1.8.9", "ornithe"),
+			("1.2.3+fabric", "1.21.1", "fabric"),
+			("1.2.3+ornithe", "1.8.9", "ornithe"),
+			("v1.3.8", "1.21.1", "fabric"),
+			("v1.3.8", "1.8.9", "ornithe"),
+			("mc1.21.1-0.5.8", "1.21.1", "fabric"),
+			("1.21.1+0.5.8", "1.21.1", "fabric"),
+			("1.21.1+0.5.8-fabric", "1.21.1", "fabric")
+		]
+		.map(|(number, minecraft, loader)| {
+			from_value(json!({
+				"version_number": number,
+				"game_versions": [minecraft],
+				"loaders": [loader]
+			}))
+			.unwrap()
+		});
+		let found: Vec<String> = from_modrinth(&project, &versions)
+			.into_iter()
+			.map(|release| release.version)
+			.collect();
+		assert_eq!(found, [
+			"1.3.9",
+			"1.2.3",
+			"v1.3.8",
+			"mc1.21.1-0.5.8",
+			"1.21.1+0.5.8",
+			"1.21.1+0.5.8-fabric"
+		]);
+	}
 }

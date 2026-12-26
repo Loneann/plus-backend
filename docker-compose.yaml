@@ -18,6 +18,12 @@ services:
       # to X-Forwarded-For is the player's
       - CLIENT_IP_SOURCE=RightmostXForwardedFor
       - LINK_HASH_SALT=${SERVICE_PASSWORD_64_LINKSALT}
+      # Signs login tokens, so players stay signed in when the backend restarts
+      - TOKEN_KEY=${SERVICE_REALBASE64_32_TOKENKEY}
+      # Encrypts chat messages and support tickets in the database. The backend
+      # won't start without it, and messages can't be read again if it's lost
+      - MESSAGE_ENCRYPTION_KEYS=k1:${SERVICE_REALBASE64_32_MESSAGES}
+      - MESSAGE_ENCRYPTION_KEY_ID=k1
       - SETTINGS_PATH=/data/settings.json
       - RUST_LOG=${RUST_LOG:-info,sqlx=warn}
       # Uploads (cosmetics, skins, emotes) go to the storage service below, and

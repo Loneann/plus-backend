@@ -63,7 +63,6 @@ the new image.
 | Store and priced cosmetics | `PAYNOW_API_KEY`, `PAYNOW_STORE_ID`, `PAYNOW_WEBHOOK_SECRET`, `PAYNOW_RETURN_URL`, `PAYNOW_CANCEL_URL` |
 | Discord account linking | `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, `DISCORD_REDIRECT_URI` |
 | Welcome chat in Social | `SPECIAL_CHAT_TARGETS` (Minecraft UUIDs), `SPECIAL_CHAT_AUTO_REPLY` (the message) |
-| Support tickets | `MESSAGE_ENCRYPTION_KEYS`, `MESSAGE_ENCRYPTION_KEY_ID` |
 | World hosting and party voice | `EOS_TRUSTED_CLIENT_ID`, `EOS_TRUSTED_CLIENT_SECRET`, `EOS_DEPLOYMENT_ID` |
 | Instance cloud sync | `ONECLIENT_SYNC_BUCKET`, a second, private bucket |
 
@@ -74,3 +73,7 @@ Accounts, friends, chat, parties and free cosmetics need none of them.
 Everything lives in three Docker volumes on the server: `postgres-data` (accounts,
 friends, messages), `storage-data` (uploaded files) and `backend-data` (settings). Back
 them up before players depend on them.
+
+Also save a copy of `SERVICE_REALBASE64_32_MESSAGES` from Coolify's Environment Variables
+somewhere safe. It encrypts chat messages and support tickets, so a database backup can't
+be read without it. Don't change it: older messages would become unreadable.
