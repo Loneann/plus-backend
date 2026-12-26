@@ -205,10 +205,10 @@ fn list_doc(op: TransformOperation) -> TransformOperation {
 	op.id("listSyncedInstances")
 		.summary("List the player's synced or shared instances")
 		.description(
-			"Lists the authenticated player's OneClient instances of one `visibility` \
-			 (`private` for synced, `public` for shared), including deleted markers \
-			 kept for a while. Requires `mine=1`. Paged by `cursor` past 200 records; \
-			 `since` limits the list to records updated after that time.",
+			"Lists the authenticated player's Vexmine Client instances of one \
+			 `visibility` (`private` for synced, `public` for shared), including deleted \
+			 markers kept for a while. Requires `mine=1`. Paged by `cursor` past 200 \
+			 records; `since` limits the list to records updated after that time.",
 		)
 		.tag("oneclient")
 }

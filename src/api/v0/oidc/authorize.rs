@@ -43,9 +43,9 @@ fn endpoint_doc(op: TransformOperation) -> TransformOperation {
 	op.id("oidcAuthorize")
 		.summary("Mint an OIDC authorization code")
 		.description(
-			"Exchanges the caller's existing Poly+ session for a short-lived \
+			"Exchanges the caller's existing Vexmine+ session for a short-lived \
 			 PKCE authorization code, redeemable once at /oidc/token. Used by \
-			 the Poly+ mod to bridge an authenticated session into an EOS \
+			 the Vexmine+ mod to bridge an authenticated session into an EOS \
 			 Connect login via OpenIdAccessToken.",
 		)
 		.tag("oidc")

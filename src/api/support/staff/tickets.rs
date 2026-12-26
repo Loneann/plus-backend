@@ -910,7 +910,7 @@ pub(super) fn put_doc(op: TransformOperation) -> TransformOperation {
 			 taking or releasing someone else's ticket, need `ASSIGN_SUPPORT`; an \
 			 agent-owned ticket answers `409 agent_owner` until it's taken over. \
 			 `snoozed_until` (a future time) or `snooze_release` (`{project_id, \
-			 mod_id?, version}`, `mod_id` only for the OneClient bundles project) \
+			 mod_id?, version}`, `mod_id` only for the Vexmine Client bundles project) \
 			 snoozes the ticket and puts it on hold; one replaces the other, and null \
 			 clears it. A contact reply ends a time snooze; a release snooze ends when \
 			 that version reaches the player. Moving the ticket off `on_hold` clears \

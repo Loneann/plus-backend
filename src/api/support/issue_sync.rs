@@ -555,7 +555,7 @@ pub(super) async fn find_or_create(
 pub(super) fn issue_gone() -> SupportError {
 	SupportError::conflict(
 		"issue_gone",
-		"That issue was deleted on GitHub or moved out of Polyfrost"
+		"That issue was deleted on GitHub or moved out of Lonean"
 	)
 }
 

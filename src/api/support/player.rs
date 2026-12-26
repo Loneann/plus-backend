@@ -1801,7 +1801,7 @@ async fn open_in(
 			SupportClient::Game =>
 				"The running game can't open tickets. Close it, then try again.",
 			SupportClient::Launcher =>
-				"Open OneClient, then go to Get help and open this ticket.",
+				"Open Vexmine Client, then go to Get help and open this ticket.",
 		}));
 	}
 	Ok(StatusCode::NO_CONTENT)

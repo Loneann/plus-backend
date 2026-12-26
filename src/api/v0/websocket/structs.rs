@@ -459,15 +459,16 @@ pub enum ClientBoundPacket {
 		#[serde(default)]
 		pet_interactions_friends: HashMap<Uuid, Vec<Uuid>>,
 		users: Vec<Uuid>,
-		/// The subset of subscribed players to render a "uses PolyPlus" indicator for:
-		/// those running PolyPlus in game, plus those appearing offline whether connected or not.
+		/// The subset of subscribed players to render a "uses VexminePlus" indicator for:
+		/// those running VexminePlus in game, plus those appearing offline whether
+		/// connected or not.
 		badges: Vec<Uuid>,
 		rejected: Vec<Uuid>,
 		request_id: Option<u64>,
 		server_received_time: i64,
 		server_time: i64,
 	},
-	/// A subscribed player's PolyPlus session came online or went offline.
+	/// A subscribed player's VexminePlus session came online or went offline.
 	PlayerPresence {
 		player: Uuid,
 		/// Kept for older clients

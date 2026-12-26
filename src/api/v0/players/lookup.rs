@@ -22,7 +22,7 @@ fn endpoint_doc(op: TransformOperation) -> TransformOperation {
 		.description(
 			"Resolves a case-insensitive exact username match to a player \
 			 UUID. Falls back to Mojang if the player hasn't logged into \
-			 PolyPlus yet, so they can still be looked up (e.g. to friend \
+			 VexminePlus yet, so they can still be looked up (e.g. to friend \
 			 them). 404 if the username doesn't correspond to any Minecraft \
 			 account.",
 		)
@@ -96,7 +96,7 @@ async fn endpoint(
 }
 
 /// Resolves a username to the player behind it, creating the player row from
-/// the Mojang profile when they have never logged into PolyPlus.
+/// the Mojang profile when they have never logged into VexminePlus.
 pub(in crate::api) async fn resolve_username(
 	state: &ApiState,
 	username: &str,

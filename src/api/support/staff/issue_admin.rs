@@ -729,7 +729,7 @@ pub(super) fn update_doc(op: TransformOperation) -> TransformOperation {
 			 `fixed_in_version` and `mod_id` answer \"Fixed in which version?\" on an \
 			 issue closed as completed (`409 not_completed` otherwise): every linked \
 			 ticket outside an incident gets a release watch on that version. `mod_id` \
-			 is required for the OneClient bundles project (`422 mod_required`). \
+			 is required for the Vexmine Client bundles project (`422 mod_required`). \
 			 `duplicate_of` `{repo, number}` answers \"Duplicate of which issue?\" on \
 			 an issue closed as a duplicate (`409 not_asked` when there's no open \
 			 question): the target's row is found or created (repo on the allowlist, \

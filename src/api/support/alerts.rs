@@ -390,7 +390,7 @@ impl Target {
 	}
 }
 
-fn bot_name(slot: i16) -> String { format!("Polyfrost Support {slot}") }
+fn bot_name(slot: i16) -> String { format!("Lonean Support {slot}") }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Health {

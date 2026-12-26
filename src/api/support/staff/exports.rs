@@ -77,7 +77,7 @@ use crate::{
 	utils::encryption::MessageCipher
 };
 
-const TEAM: &str = "Polyfrost team";
+const TEAM: &str = "Lonean team";
 const RUNNING: &str = "running";
 const READY: &str = "ready";
 const FAILED: &str = "failed";
@@ -187,7 +187,7 @@ pub(super) fn start_doc(op: TransformOperation) -> TransformOperation {
 			 requests, test builds, queued messages, DM choices, regression cases and \
 			 pointer replies by Discord ID, plus the contact's own text and name kept \
 			 on pointer replies to someone else's reply to them; internal notes and whispers name staff as \
-			 \"Polyfrost team\") and `files/` with the stored redacted attachments and \
+			 \"Lonean team\") and `files/` with the stored redacted attachments and \
 			 regression case files. Discord-only files are \
 			 listed by name. The admin gets an `alert` push when it's ready. Writes a \
 			 read log row with every ticket ID. `ADMINISTRATOR` only."

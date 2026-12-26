@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<title>Link accounts · Polyfrost Support</title>
+<title>Link accounts · Lonean Support</title>
 <style>
 :root {
 	--bg: #f4f6fa;
@@ -108,7 +108,7 @@ button:disabled { opacity: 0.6; cursor: default; }
 </main>
 <script>
 (() => {
-	const PENDING_KEY = "polyfrost-support-ms";
+	const PENDING_KEY = "lonean-support-ms";
 	const $ = (id) => document.getElementById(id);
 	const params = new URLSearchParams(location.search);
 	let linkState = params.get("state");
@@ -213,7 +213,7 @@ button:disabled { opacity: 0.6; cursor: default; }
 
 	async function load() {
 		if (!linkState) {
-			render({ step: "refused", heading: "This link has expired", text: "Links work for 15 minutes. Press Link Minecraft account in your Polyfrost Support DM to get a new one." });
+			render({ step: "refused", heading: "This link has expired", text: "Links work for 15 minutes. Press Link Minecraft account in your Lonean Support DM to get a new one." });
 			return;
 		}
 		render(await api("/support/link/session?state=" + encodeURIComponent(linkState)));

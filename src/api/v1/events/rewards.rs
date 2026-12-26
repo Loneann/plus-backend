@@ -44,7 +44,7 @@ pub(super) enum Reward {
 	Cosmetic { cosmetic_id: i32 },
 	/// A single-use coupon generated for each player who claims it.
 	Coupon(CouponReward),
-	/// Handed out outside PolyPlus, e.g. Discord Nitro: staff fulfil it from
+	/// Handed out outside VexminePlus, e.g. Discord Nitro: staff fulfil it from
 	/// the event's claim list.
 	External {
 		name: String,

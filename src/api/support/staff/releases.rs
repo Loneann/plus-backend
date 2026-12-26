@@ -76,7 +76,7 @@ pub(super) fn add_doc(op: TransformOperation) -> TransformOperation {
 			"Adds a watch on `{project_id, mod_id?, version}`. When that version \
 			 reaches the player (release check, or Shipped now), `message` goes to \
 			 them, or the project's default release message. It works on any status and \
-			 never reopens a ticket. `mod_id` is required for the OneClient bundles \
+			 never reopens a ticket. `mod_id` is required for the Vexmine Client bundles \
 			 project. A ticket can hold several watches; each fires once. `message` \
 			 takes at most 1,000 characters (`422 too_long`). Requires `MANAGE_SUPPORT`."
 		)
@@ -96,8 +96,8 @@ pub(super) fn project_doc(op: TransformOperation) -> TransformOperation {
 		.description(
 			"Fires every unfired release watch, release snooze and fixed incident on \
 			 the project whose version is at or below `version`, without waiting for \
-			 the release check. `mod_id` is required for the OneClient bundles project \
-			 and only matches that mod. Answers how many fired. Requires \
+			 the release check. `mod_id` is required for the Vexmine Client bundles \
+			 project and only matches that mod. Answers how many fired. Requires \
 			 `MANAGE_SUPPORT`, or `SUPPORT_DEV` as a maintainer of the project."
 		)
 		.tag("support")
@@ -112,9 +112,9 @@ pub(super) fn issue_doc(op: TransformOperation) -> TransformOperation {
 			 skipped; they get the incident's fix message instead. Marks the issue's \
 			 \"Fixed in which version?\" item done. An optional body `{version?, \
 			 mod_id?}` first records the version that shipped the fix on the issue \
-			 (`mod_id` is required for the OneClient bundles project). `409 no_project` \
-			 when the issue has no project. Requires `MANAGE_SUPPORT`, or `SUPPORT_DEV` \
-			 as a maintainer of the issue's project."
+			 (`mod_id` is required for the Vexmine Client bundles project). `409 \
+			 no_project` when the issue has no project. Requires `MANAGE_SUPPORT`, or \
+			 `SUPPORT_DEV` as a maintainer of the issue's project."
 		)
 		.tag("support")
 }

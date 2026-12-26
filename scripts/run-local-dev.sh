@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Starts PostgreSQL, S3 (rclone), seeds data, and runs plus-backend for local PolyPlus testing.
+# Starts PostgreSQL, S3 (rclone), seeds data, and runs plus-backend for local VexminePlus testing.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -54,7 +54,7 @@ fi
 echo ""
 echo "Dev stack ready. Starting API on http://127.0.0.1:8080"
 echo "Wyvest UUID: a5331404-0e77-440e-8bef-24c071dac1ae"
-echo "PolyPlus: set apiUrl to http://127.0.0.1:8080"
+echo "VexminePlus: set apiUrl to http://127.0.0.1:8080"
 echo "WebSocket: use SubscribePlayers / UnsubscribePlayers (no lobbies)"
 echo "OpenAPI: http://127.0.0.1:8080/scalar"
 echo ""

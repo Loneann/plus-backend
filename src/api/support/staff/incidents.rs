@@ -742,7 +742,7 @@ pub(super) fn fix_doc(op: TransformOperation) -> TransformOperation {
 			 Without one (outages, `self` and `none` projects) every attached ticket \
 			 gets it at once. `fix_message` defaults to \"Fixed in {project} {version}. \
 			 Update and it should be gone. Reply here if it isn't.\" A version needs a \
-			 project; `mod_id` is required for the OneClient bundles project. `409 \
+			 project; `mod_id` is required for the Vexmine Client bundles project. `409 \
 			 not_active` unless the incident is active. Requires `MANAGE_SUPPORT`."
 		)
 		.tag("support")

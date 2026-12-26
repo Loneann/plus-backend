@@ -493,7 +493,7 @@ pub(super) async fn press(
 			ticket.number,
 			&owner
 				.username
-				.unwrap_or_else(|| copy::POLYFROST_TEAM.to_owned())
+				.unwrap_or_else(|| copy::LONEAN_TEAM.to_owned())
 		),
 		None => copy::reopened(ticket.number)
 	};

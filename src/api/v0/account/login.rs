@@ -120,7 +120,7 @@ struct LoginQuery {
 /// What the game reports about itself; launchers and scripts send none of it.
 #[derive(Debug, Deserialize, JsonSchema)]
 struct ClientQuery {
-	/// Version of the PolyPlus mod. Optional; older clients omit it.
+	/// Version of the VexminePlus mod. Optional; older clients omit it.
 	#[schemars(example = &"1.4.2")]
 	client_version: Option<String>,
 	#[schemars(example = &"1.21.4")]

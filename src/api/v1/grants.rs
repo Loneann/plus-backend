@@ -96,7 +96,7 @@ fn player_doc(op: TransformOperation) -> TransformOperation {
 			"Resolves a UUID or a case-insensitive username to the player a \
 			 grant would land on, so the dashboard can confirm the target \
 			 before granting. A username falls back to Mojang when the player \
-			 has never logged into PolyPlus; a UUID is accepted whether or not \
+			 has never logged into VexminePlus; a UUID is accepted whether or not \
 			 anyone by that id has. Requires `MANAGE_PLAYERS`.",
 		)
 		.tag("grants")

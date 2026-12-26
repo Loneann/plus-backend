@@ -289,7 +289,7 @@ pub(in crate::api) async fn target(
 	let mod_id = match (bundles, mod_id) {
 		(true, None) =>
 			return Err(SupportError::invalid(
-				"mod_id is required for the OneClient bundles project"
+				"mod_id is required for the Vexmine Client bundles project"
 			)),
 		(true, Some(id)) if id.chars().count() > MAX_MOD_ID_CHARS =>
 			return Err(SupportError::invalid("mod_id can be at most 64 characters")),

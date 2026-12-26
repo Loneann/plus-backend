@@ -169,7 +169,9 @@ fn kind_of(lower: &str, file_name: &str) -> Option<LogKind> {
 	if GAME.iter().any(|marker| lower.contains(marker)) {
 		return Some(LogKind::GameLog);
 	}
-	const LAUNCHER: [&str; 4] = [
+	const LAUNCHER: [&str; 6] = [
+		"vexmine_core",
+		"vexmine_app",
 		"oneclient_core",
 		"oneclient_app",
 		"prismlauncher",
@@ -197,7 +199,14 @@ fn launcher_of(lower: &str) -> Option<&'static str> {
 		("gdlauncher", "gdlauncher"),
 		("sklauncher", "sklauncher")
 	];
-	if paths.contains("oneclient_core") || paths.contains("/polyfrost/oneclient") {
+	// Vexmine Client keeps OneClient's key, which macros and saved logs use
+	const OURS: [&str; 4] = [
+		"vexmine_core",
+		"/lonean/vexmineclient",
+		"oneclient_core",
+		"/polyfrost/oneclient"
+	];
+	if OURS.iter().any(|marker| paths.contains(marker)) {
 		return Some("oneclient");
 	}
 	KNOWN
@@ -1120,6 +1129,22 @@ mod tests {
 		assert_eq!(parsed.launcher.as_deref(), Some("oneclient"));
 		let ids: Vec<&str> = parsed.mods.iter().map(|entry| entry.id.as_str()).collect();
 		assert_eq!(ids, ["fabric-api", "sodium", "voxy"]);
+	}
+
+	#[test]
+	fn vexmine_client_logs_are_ours() {
+		let log = FABRIC_LOG.replace("Polyfrost\\OneClient", "Lonean\\VexmineClient");
+		assert!(log.contains("Lonean\\VexmineClient"));
+		assert_eq!(
+			parse(&log, "latest.log").launcher.as_deref(),
+			Some("oneclient")
+		);
+		let launcher = parse(
+			"2026-12-09T10:00:00Z  INFO vexmine_core::game: launching",
+			"a.log"
+		);
+		assert_eq!(launcher.kind, Some(LogKind::LauncherLog));
+		assert_eq!(launcher.launcher.as_deref(), Some("oneclient"));
 	}
 
 	#[test]

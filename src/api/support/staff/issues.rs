@@ -1087,7 +1087,7 @@ mod tests {
 			steps: vec!["Open the game".to_owned()],
 			expected: "It starts".to_owned(),
 			actual: "It crashes".to_owned(),
-			versions: "PolyPlus 1.2.3".to_owned(),
+			versions: "VexminePlus 1.2.3".to_owned(),
 			logs: Some("line ``` one".to_owned()),
 			log_attachment_id: None,
 			problem_areas: None
@@ -1157,7 +1157,7 @@ mod tests {
 			"at net.minecraft.client.Minecraft.run(Minecraft.java:42)"
 		));
 		assert!(!server_host(
-			"PolyPlus 1.2.3 on Fabric 0.17.2, latest.log attached"
+			"VexminePlus 1.2.3 on Fabric 0.17.2, latest.log attached"
 		));
 		assert!(!server_host("org.polyfrost.oneconfig.internal"));
 		assert!(server_host("come join mc.example.space"));

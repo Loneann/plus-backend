@@ -258,9 +258,9 @@ pub(super) fn router() -> ApiRouter<ApiState> {
 						 request-response model, but that may not always be true. \
 						 Pass `?act_as=<uuid>` to receive the packets of a player who \
 						 delegated their chats to you, without appearing as them. Needs a \
-						 dashboard session holding `ACT_AS_DELEGATE`. OneClient passes \
-						 `?client=launcher` on a player token; only those connections \
-						 count as the launcher for support packets.",
+						 dashboard session holding `ACT_AS_DELEGATE`. Vexmine Client \
+						 passes `?client=launcher` on a player token; only those \
+						 connections count as the launcher for support packets.",
 					)
 					.tag("misc")
 					.response_with::<{ StatusCode::SWITCHING_PROTOCOLS.as_u16() }, (), _>(

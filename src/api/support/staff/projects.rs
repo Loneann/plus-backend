@@ -650,9 +650,9 @@ pub(super) fn post_doc(op: TransformOperation) -> TransformOperation {
 			 for `github_releases`, and is dropped for other sources. `github_repo` \
 			 must be on the GitHub allowlist (`422 repo_not_allowed`). A mod ID can \
 			 point at one project only (`409 mod_id_taken`), except that a mod ID the \
-			 OneClient bundles project lists moves to the new project. `409 slug_taken` \
-			 when the slug is in use. `maintainer_ids` are in notification order. \
-			 Requires `MANAGE_SUPPORT_RULES`."
+			 Vexmine Client bundles project lists moves to the new project. `409 \
+			 slug_taken` when the slug is in use. `maintainer_ids` are in notification \
+			 order. Requires `MANAGE_SUPPORT_RULES`."
 		)
 		.tag("support")
 }
@@ -694,7 +694,7 @@ pub(super) fn put_doc(op: TransformOperation) -> TransformOperation {
 		.description(
 			"Replaces the whole project, with the same checks as creating one. Set \
 			 `archived` to hide it from the player's project picker and from routing. \
-			 The OneClient bundles project keeps its `mod_ids`, which come from the \
+			 The Vexmine Client bundles project keeps its `mod_ids`, which come from the \
 			 bundled mod list, and ignores the ones sent. Requires \
 			 `MANAGE_SUPPORT_RULES`."
 		)

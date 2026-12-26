@@ -200,11 +200,11 @@ pub(super) fn add_doc(op: TransformOperation) -> TransformOperation {
 		.description(
 			"Messages the player when `version` of the project reaches them. `message` \
 			 replaces the standard release line and is checked against the guardrails \
-			 when it's sent. `mod_id` is required for the OneClient bundles project. In \
-			 shadow and draft modes the watch waits with the turn's draft (`drafted`, \
-			 `watch` null, `409 reply_first` until the turn has one). `409 turn_stale` \
-			 when the turn no longer holds the ticket, `409 not_agent_owned` when the \
-			 agent doesn't own it, `422 too_long` over 1,000 characters."
+			 when it's sent. `mod_id` is required for the Vexmine Client bundles \
+			 project. In shadow and draft modes the watch waits with the turn's draft \
+			 (`drafted`, `watch` null, `409 reply_first` until the turn has one). `409 \
+			 turn_stale` when the turn no longer holds the ticket, `409 not_agent_owned` \
+			 when the agent doesn't own it, `422 too_long` over 1,000 characters."
 		)
 		.tag("support-agent")
 }

@@ -78,7 +78,7 @@ const FAILED: &str = "failed";
 const EMPTY: &str = "empty";
 
 const PROMPT: &str =
-	"You audit support tickets that Polyfrost's AI support agent owns while they wait \
+	"You audit support tickets that Lonean's AI support agent owns while they wait \
 	 on the player or sit on hold. You get the agent's working notes and the recent \
 	 conversation, oldest first, with timestamps and the current time.\n\nThe notes \
 	 list each issue with a key, a class, whose turn it is (us or player) and any open \

@@ -30,6 +30,7 @@ pub(crate) const DEFAULT_CATEGORIES: &[&str] = &[
 ];
 
 const DEFAULT_CRASH_PACKAGES: &[&str] = &[
+	"dev.lonean.",
 	"org.polyfrost.",
 	"cc.polyfrost.",
 	"net.caffeinemc.",

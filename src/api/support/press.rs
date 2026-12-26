@@ -145,7 +145,7 @@ pub(super) fn router() -> ApiRouter<ApiState> {
 		"/support/bridge/discord/server-interaction",
 		post_with(server_interaction, |op| {
 			op.id("supportBridgeServerInteraction")
-				.summary("A button press in the Polyfrost server")
+				.summary("A button press in the Lonean server")
 				.description(
 					"Support 1's server buttons: the panel's **Open a ticket** \
 					 (`panel_open`), a pointer reply's **Open a ticket** \

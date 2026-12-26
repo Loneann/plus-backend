@@ -30,6 +30,11 @@ const RULES: &[Rule] = &[
 		replacement: "--uuid <redacted>"
 	},
 	Rule {
+		id: "vexmineplus_token",
+		pattern: "VEXMINEPLUS_TOKEN[ =:]+[^ \\t\\r\\n]+",
+		replacement: "VEXMINEPLUS_TOKEN=<redacted>"
+	},
+	Rule {
 		id: "polyplus_token",
 		pattern: "POLYPLUS_TOKEN[ =:]+[^ \\t\\r\\n]+",
 		replacement: "POLYPLUS_TOKEN=<redacted>"
@@ -232,6 +237,11 @@ mod tests {
 			"uuid_arg",
 			"--username Steve --uuid 069a79f444e94726a5befca90e38aaf5 --demo",
 			"--username Steve --uuid <redacted> --demo"
+		),
+		(
+			"vexmineplus_token",
+			"VEXMINEPLUS_TOKEN=v4.local.secret",
+			"VEXMINEPLUS_TOKEN=<redacted>"
 		),
 		(
 			"polyplus_token",

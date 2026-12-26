@@ -68,7 +68,7 @@ fn add_doc(op: TransformOperation) -> TransformOperation {
 		.description(
 			"Adds a collaborator by Minecraft username. Collaborators can upload new \
 			 revisions of the share, always with `If-Match`, but can't delete it or \
-			 change who collaborates. The player must have signed in to OneClient \
+			 change who collaborates. The player must have signed in to Vexmine Client \
 			 before. `GET /limits` says how many a share can have.",
 		)
 		.tag("oneclient")
@@ -187,7 +187,7 @@ async fn resolve_player(
 		.filter(|user| !user.blacklisted)
 		.ok_or_else(|| {
 			SyncError::InvalidRequest(format!(
-				"{} hasn't signed in to OneClient yet",
+				"{} hasn't signed in to Vexmine Client yet",
 				profile.name
 			))
 		})

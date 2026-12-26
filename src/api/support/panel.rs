@@ -364,7 +364,7 @@ mod tests {
 		assert_eq!(embed["color"], json!(0x2639DD));
 		assert_eq!(
 			embed["fields"][0]["name"],
-			json!("<:added:1234567890123456789> OneClient / in-game support")
+			json!("<:added:1234567890123456789> Vexmine Client / in-game support")
 		);
 		let button = &components(&panel)[0]["components"][0];
 		assert_eq!(button["custom_id"], json!("panel_open"));

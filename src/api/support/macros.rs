@@ -370,7 +370,10 @@ pub(in crate::api) fn setup_of(
 		.and_then(Os::detect)
 		.or_else(|| text_at(client_info, "os").as_deref().and_then(Os::detect));
 	let names_oneclient = |value: Option<String>| {
-		value.is_some_and(|name| name.to_ascii_lowercase().contains("oneclient"))
+		value.is_some_and(|name| {
+			let name = name.to_ascii_lowercase();
+			name.contains("vexmineclient") || name.contains("oneclient")
+		})
 	};
 	let oneclient = match text_at(client_info, "launcher") {
 		Some(launcher) => names_oneclient(Some(launcher)),
@@ -767,8 +770,8 @@ mod tests {
 	fn unknown_launcher_shows_both_launcher_variants() {
 		assert_eq!(
 			render(PATHS, &values(Some(Os::Windows), false)),
-			"Find your log:\n**OneClient**\nW-OC\n\n**Minecraft Launcher**\nW-V\nThen \
-			 attach it."
+			"Find your log:\n**Vexmine Client**\nW-OC\n\n**Minecraft Launcher**\nW-V\n\
+			 Then attach it."
 		);
 	}
 
@@ -781,7 +784,7 @@ mod tests {
 			 attach it."
 		);
 		let both = render(PATHS, &values(None, false));
-		assert!(both.contains("**Windows (OneClient)**\nW-OC"));
+		assert!(both.contains("**Windows (Vexmine Client)**\nW-OC"));
 		assert!(both.contains("**Windows (Minecraft Launcher)**\nW-V"));
 	}
 
@@ -819,6 +822,8 @@ mod tests {
 		);
 		assert_eq!(setup.os, Some(Os::Macos));
 		assert!(setup.oneclient);
+		let info = json!({ "launcher": "VexmineClient" });
+		assert!(setup_of(SupportChannel::Ingame, Some(&info), None).oneclient);
 		assert!(setup_of(SupportChannel::Launcher, None, None).oneclient);
 		assert_eq!(
 			setup_of(SupportChannel::Discord, None, None),

@@ -19,15 +19,15 @@ pub(crate) const DID_THIS_HELP: &str = "Did this help?";
 pub(crate) const MISSED_REPLY: &str = "You missed a reply while we couldn't message you:";
 pub(crate) const PANEL_GREETING: &str =
 	"Hi! What do you need help with? Send it here and a ticket opens.";
-pub(crate) const PANEL_TITLE: &str = "Polyfrost Support Tickets";
+pub(crate) const PANEL_TITLE: &str = "Lonean Support Tickets";
 pub(crate) const PANEL_FIELDS: &[(&str, &str)] = &[
 	(
-		"OneClient / in-game support",
-		"Any issues with a Polyfrost mod or OneClient in-game (in Minecraft)"
+		"Vexmine Client / in-game support",
+		"Any issues with a Lonean mod or Vexmine Client in-game (in Minecraft)"
 	),
 	(
-		"OneClient launcher / app support",
-		"Any issues that happen inside the launcher/app of OneClient"
+		"Vexmine Client launcher / app support",
+		"Any issues that happen inside the launcher/app of Vexmine Client"
 	)
 ];
 pub(crate) const PANEL_FOOTER: &str = "Press the button and one of our support bots \
@@ -88,7 +88,7 @@ pub(crate) const NOT_ME: &str = "Not me";
 pub(crate) const YOU_REOPENED: &str = "You reopened this ticket";
 pub(crate) const YOU_SOLVED: &str = "You marked this as solved";
 pub(crate) const CLOSED_LINE: &str = "Closed";
-pub(crate) const REMOVED_BY_TEAM: &str = "Removed by the Polyfrost team";
+pub(crate) const REMOVED_BY_TEAM: &str = "Removed by the Lonean team";
 pub(crate) const SAME_PROBLEM: &str = "Same problem";
 pub(crate) const SOMETHING_NEW: &str = "Something new";
 pub(crate) const ITS_FIXED: &str = "It's fixed";
@@ -106,9 +106,9 @@ pub(crate) const UNLINKED_TEAM_TOLD: &str =
 pub(crate) const COULDNT_DELIVER: &str = "Couldn't deliver on Discord";
 pub(crate) const AUTOMATIC_REPLY: &str = "Automatic reply";
 pub(crate) const AUTO_REPLY_FOOTER: &str = "A person will still read this if you reply.";
-pub(crate) const POLYFROST_TEAM: &str = "Polyfrost team";
+pub(crate) const LONEAN_TEAM: &str = "Lonean team";
 
-pub(crate) fn bot_name(slot: i16) -> String { format!("Polyfrost Support {slot}") }
+pub(crate) fn bot_name(slot: i16) -> String { format!("Lonean Support {slot}") }
 
 pub(crate) fn short_bot_name(slot: i16) -> String { format!("Support {slot}") }
 
@@ -272,7 +272,7 @@ pub(crate) fn files_missing(count: usize) -> String {
 }
 
 pub(crate) fn too_big_in_game(file: &str, launcher: bool) -> String {
-	let from = if launcher { "OneClient" } else { "the game" };
+	let from = if launcher { "Vexmine Client" } else { "the game" };
 	format!(
 		"{file} is too big to send from {from}. Open this ticket in Discord and attach \
 		 it there."
@@ -385,7 +385,7 @@ pub(crate) fn discord_unlinked_in_game(name: &str) -> String {
 	format!("You unlinked Discord @{name}. The team has been told.")
 }
 
-pub(crate) fn staff_author(name: &str) -> String { format!("{name} · {POLYFROST_TEAM}") }
+pub(crate) fn staff_author(name: &str) -> String { format!("{name} · {LONEAN_TEAM}") }
 
 pub(crate) fn ticket_number_line(number: i64, previous: Option<i64>) -> String {
 	match previous {
@@ -395,7 +395,7 @@ pub(crate) fn ticket_number_line(number: i64, previous: Option<i64>) -> String {
 }
 
 pub(crate) fn welcome_link_line() -> &'static str {
-	"Play with PolyPlus? Link your Minecraft account so your tickets show in game too."
+	"Play with VexminePlus? Link your Minecraft account so your tickets show in game too."
 }
 
 pub(crate) fn category_label(category: &str) -> &str {
@@ -431,7 +431,7 @@ pub(crate) fn link_page_wrong_account(name: &str, from_game: bool) -> LinkPageTe
 		} else {
 			format!(
 				"You signed in as @{name}. Press Link Minecraft account in your own \
-				 Polyfrost Support DM to get a link for your account."
+				 Lonean Support DM to get a link for your account."
 			)
 		}
 	}
@@ -445,7 +445,7 @@ pub(crate) fn link_page_expired(from_game: bool) -> LinkPageText {
 			 one."
 				.to_owned()
 		} else {
-			"Links work for 15 minutes. Press Link Minecraft account in your Polyfrost \
+			"Links work for 15 minutes. Press Link Minecraft account in your Lonean \
 			 Support DM to get a new one."
 				.to_owned()
 		}
@@ -602,17 +602,20 @@ pub(crate) fn split_from(number: i64) -> String { format!("Split from ticket #{n
 pub(crate) const OS_WINDOWS: &str = "Windows";
 pub(crate) const OS_MACOS: &str = "macOS";
 pub(crate) const OS_LINUX: &str = "Linux";
-pub(crate) const LAUNCHER_ONECLIENT: &str = "OneClient";
+pub(crate) const LAUNCHER_ONECLIENT: &str = "Vexmine Client";
 pub(crate) const LAUNCHER_VANILLA: &str = "Minecraft Launcher";
 
 pub(crate) fn release_modrinth(project: &str, version: &str) -> String {
 	format!("The fix is out in {project} {version}. Update it and restart the game.")
 }
 
-pub(crate) const RELEASE_BUNDLES: &str = "The fix is out. Restart OneClient to get it.";
+pub(crate) const RELEASE_BUNDLES: &str =
+	"The fix is out. Restart Vexmine Client to get it.";
 
 pub(crate) fn release_github(version: &str) -> String {
-	format!("The fix is out in OneClient {version}. Restart OneClient to update.")
+	format!(
+		"The fix is out in Vexmine Client {version}. Restart Vexmine Client to update."
+	)
 }
 
 pub(crate) const RELEASE_SELF: &str = "It's fixed on our side. Nothing to update.";
@@ -620,7 +623,7 @@ pub(crate) const RELEASE_NONE: &str = "It's fixed. Reply here if you still see i
 pub(crate) const ISSUE_NOT_PLANNED: &str = "The developers decided not to change this. \
                                             Reply here if it's still a problem for you.";
 pub(crate) const RELEASE_TEST_BUILD: &str =
-	"Restart OneClient too, so the release replaces the test build.";
+	"Restart Vexmine Client too, so the release replaces the test build.";
 
 pub(crate) fn test_build_sent(name: &str, file: &str, page_url: Option<&str>) -> String {
 	match page_url {
@@ -642,7 +645,7 @@ pub(crate) fn test_build_bad(file: &str, project: &str, version: Option<&str>) -
 	}
 }
 
-pub(crate) const TEST_BUILD_TEAM: &str = "The Polyfrost team";
+pub(crate) const TEST_BUILD_TEAM: &str = "The Lonean team";
 
 pub(crate) fn incident_fixed(project: &str, version: &str) -> String {
 	format!(
@@ -713,52 +716,52 @@ pub(crate) const SPARK_MANUAL: &str =
 
 pub(crate) const REQUEST_LATEST_LOG: &str =
 	"Please attach your `latest.log` file to this DM.\n{{os}}\n{{windows \
-	 oneclient}}\nPress Win+R, paste `%APPDATA%\\Polyfrost\\OneClient\\clusters` and \
+	 oneclient}}\nPress Win+R, paste `%APPDATA%\\Lonean\\VexmineClient\\clusters` and \
 	 press Enter. Open your instance's folder, then `logs`.\n{{windows vanilla}}\nPress \
 	 Win+R, paste `%APPDATA%\\.minecraft\\logs` and press Enter.\n{{macos \
 	 oneclient}}\nIn Finder, press Cmd+Shift+G and paste `~/Library/Application \
-	 Support/Polyfrost/OneClient/clusters`. Open your instance's folder, then \
+	 Support/Lonean/VexmineClient/clusters`. Open your instance's folder, then \
 	 `logs`.\n{{macos vanilla}}\nIn Finder, press Cmd+Shift+G and paste \
 	 `~/Library/Application Support/minecraft/logs`.\n{{linux oneclient}}\nOpen \
-	 `~/.local/share/Polyfrost/OneClient/clusters`, then your instance's folder, then \
+	 `~/.local/share/Lonean/VexmineClient/clusters`, then your instance's folder, then \
 	 `logs`.\n{{linux vanilla}}\nOpen `~/.minecraft/logs`.\n{{/os}}";
 
 pub(crate) const REQUEST_CRASH_REPORT: &str =
 	"Please attach the newest file from your `crash-reports` folder to this \
 	 DM.\n{{os}}\n{{windows oneclient}}\nPress Win+R, paste \
-	 `%APPDATA%\\Polyfrost\\OneClient\\clusters` and press Enter. Open your instance's \
+	 `%APPDATA%\\Lonean\\VexmineClient\\clusters` and press Enter. Open your instance's \
 	 folder, then `crash-reports`.\n{{windows vanilla}}\nPress Win+R, paste \
 	 `%APPDATA%\\.minecraft\\crash-reports` and press Enter.\n{{macos oneclient}}\nIn \
 	 Finder, press Cmd+Shift+G and paste `~/Library/Application \
-	 Support/Polyfrost/OneClient/clusters`. Open your instance's folder, then \
+	 Support/Lonean/VexmineClient/clusters`. Open your instance's folder, then \
 	 `crash-reports`.\n{{macos vanilla}}\nIn Finder, press Cmd+Shift+G and paste \
 	 `~/Library/Application Support/minecraft/crash-reports`.\n{{linux \
-	 oneclient}}\nOpen `~/.local/share/Polyfrost/OneClient/clusters`, then your \
+	 oneclient}}\nOpen `~/.local/share/Lonean/VexmineClient/clusters`, then your \
 	 instance's folder, then `crash-reports`.\n{{linux vanilla}}\nOpen \
 	 `~/.minecraft/crash-reports`.\n{{/os}}";
 
 pub(crate) const REQUEST_HS_ERR: &str =
 	"Please attach the newest `hs_err_pid` file to this DM.\n{{os}}\n{{windows \
-	 oneclient}}\nPress Win+R, paste `%APPDATA%\\Polyfrost\\OneClient\\clusters` and \
+	 oneclient}}\nPress Win+R, paste `%APPDATA%\\Lonean\\VexmineClient\\clusters` and \
 	 press Enter. Open your instance's folder, then `crash-reports`.\n{{windows \
 	 vanilla}}\nPress Win+R, paste `%APPDATA%\\.minecraft` and press Enter.\n{{macos \
 	 oneclient}}\nIn Finder, press Cmd+Shift+G and paste `~/Library/Application \
-	 Support/Polyfrost/OneClient/clusters`. Open your instance's folder, then \
+	 Support/Lonean/VexmineClient/clusters`. Open your instance's folder, then \
 	 `crash-reports`.\n{{macos vanilla}}\nIn Finder, press Cmd+Shift+G and paste \
 	 `~/Library/Application Support/minecraft`.\n{{linux oneclient}}\nOpen \
-	 `~/.local/share/Polyfrost/OneClient/clusters`, then your instance's folder, then \
+	 `~/.local/share/Lonean/VexmineClient/clusters`, then your instance's folder, then \
 	 `crash-reports`.\n{{linux vanilla}}\nOpen `~/.minecraft`.\n{{/os}}";
 
 pub(crate) const REQUEST_LAUNCHER_LOG: &str =
 	"Please attach your launcher's newest log file to this DM.\n{{os}}\n{{windows \
-	 oneclient}}\nPress Win+R, paste `%APPDATA%\\Polyfrost\\OneClient\\logs` and press \
+	 oneclient}}\nPress Win+R, paste `%APPDATA%\\Lonean\\VexmineClient\\logs` and press \
 	 Enter.\n{{windows vanilla}}\nPress Win+R, paste `%APPDATA%\\.minecraft` and press \
 	 Enter. The file is `launcher_log.txt`.\n{{macos oneclient}}\nIn Finder, press \
 	 Cmd+Shift+G and paste `~/Library/Application \
-	 Support/Polyfrost/OneClient/logs`.\n{{macos vanilla}}\nIn Finder, press \
+	 Support/Lonean/VexmineClient/logs`.\n{{macos vanilla}}\nIn Finder, press \
 	 Cmd+Shift+G and paste `~/Library/Application Support/minecraft`. The file is \
 	 `launcher_log.txt`.\n{{linux oneclient}}\nOpen \
-	 `~/.local/share/Polyfrost/OneClient/logs`.\n{{linux vanilla}}\nOpen \
+	 `~/.local/share/Lonean/VexmineClient/logs`.\n{{linux vanilla}}\nOpen \
 	 `~/.minecraft`. The file is `launcher_log.txt`.\n{{/os}}";
 
 pub(crate) const REQUEST_MOD_LIST: &str = "Please send us your mod list. Your \
@@ -775,7 +778,8 @@ pub(crate) const WRONG_FILE_LAUNCHER_LOG: &str =
 pub(crate) const WRONG_FILE_GAME_LOG: &str =
 	"That's the game's log, but we asked for the launcher's log. Please attach that too.";
 pub(crate) const WRONG_FILE_OTHER_LAUNCHER: &str =
-	"That log is from a different launcher. Please send the OneClient launcher's log.";
+	"That log is from a different launcher. Please send the Vexmine Client launcher's \
+	 log.";
 
 pub(crate) fn request_kind_label(kind: &str) -> &'static str {
 	match kind {

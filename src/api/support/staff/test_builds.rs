@@ -648,7 +648,7 @@ pub(super) fn create_doc(op: TransformOperation) -> TransformOperation {
 			 player gets a line with the build's download page, and `sent_at` is set. \
 			 Uploads that never land are dropped after an hour. Only `.jar` and `.zip` \
 			 files, at most 150 MB (`422 wrong_type`, `422 too_big`). `target_version` \
-			 (plus `mod_id` for the OneClient bundles project) adds a release watch \
+			 (plus `mod_id` for the Vexmine Client bundles project) adds a release watch \
 			 when the build is sent. Requires `SUPPORT_DEV` as a maintainer of \
 			 `project_id`, read access to the ticket, and the project on the ticket \
 			 (`422 wrong_project`). `409 closed` on a closed ticket."

@@ -35,7 +35,7 @@ SELECT setval(
 
 INSERT INTO cosmetic (id, asset_id, type, name, enabled)
 VALUES
-    (1, 1, 'cape', 'OneClient Cape', true),
+    (1, 1, 'cape', 'Vexmine Client Cape', true),
     (2, 2, 'cape', 'OneConfig Cape', true),
     (3, 3, 'cape', 'OneLauncher Cape', true),
     (4, 4, 'cape', 'Poly Cape', true),

@@ -67,10 +67,11 @@ pub(super) fn perf_doc(op: TransformOperation) -> TransformOperation {
 	op.id("getAnalyticsPerf")
 		.summary("Get in-game performance by release")
 		.description(
-			"FPS per PolyPlus release over the last 14 days, and the mod changes after \
-			 which the same players on the same hardware, settings and server lost FPS \
-			 compared with players whose pack did not change. Reports capped by vsync or \
-			 a framerate limit are left out of `median_fps`; the lows include them.\n\n\
+			"FPS per VexminePlus release over the last 14 days, and the mod changes \
+			 after which the same players on the same hardware, settings and server lost \
+			 FPS compared with players whose pack did not change. Reports capped by \
+			 vsync or a framerate limit are left out of `median_fps`; the lows include \
+			 them.\n\n\
 			 A regression row covers `mod_id` plus any `bundle` mods that always changed \
 			 with it. `ratio` is the raw median after/before ratio, `adjusted_ratio` the \
 			 same after dividing out the unchanged players. Rows with `kind` `update`, at \

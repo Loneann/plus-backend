@@ -59,7 +59,7 @@ fn known_doc(op: TransformOperation) -> TransformOperation {
 		.summary("Known issues for Support home")
 		.description(
 			"Active incidents with `show_banner` on, outages included. `mods` is the \
-			 comma list of Polyfrost mod IDs the client runs. `affects_you` is true \
+			 comma list of Lonean mod IDs the client runs. `affects_you` is true \
 			 when the incident's project lists one of them; show those tagged \"You \
 			 use {project}\". `project` is the project's name, null for an incident \
 			 with no project. Outages and incidents that affect the player come first, \
