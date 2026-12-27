@@ -31,7 +31,9 @@ services:
       - S3_BUCKET_NAME=${S3_BUCKET_NAME:-vexmineplus}
       - S3_BUCKET_REGION=us-east-1
       - S3_BUCKET_ENDPOINT=http://storage:8333
-      - S3_PUBLIC_URL=${SERVICE_URL_ASSETS}/${S3_BUCKET_NAME:-vexmineplus}
+      # The storage domain and bucket. Written out because Coolify names its own
+      # address variables after the service, so there is none for "assets"
+      - S3_PUBLIC_URL=${S3_PUBLIC_URL:-https://assets.lonean.dev/vexmineplus}
       - AWS_ACCESS_KEY_ID=${SERVICE_USER_S3}
       - AWS_SECRET_ACCESS_KEY=${SERVICE_PASSWORD_64_S3}
       # The store stays off until all of these are set

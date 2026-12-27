@@ -41,6 +41,9 @@ which breaks rate limiting.
    - **backend**: `https://plus.lonean.dev:8080`
    - **storage**: `https://assets.lonean.dev:8333`
 
+   Uploads are linked from `https://assets.lonean.dev/vexmineplus`. With another storage
+   domain or bucket name, set `S3_PUBLIC_URL` to match, or cosmetics and covers won't load.
+
    The port only tells the proxy which container port to use; players still connect
    on 443.
 4. **Deploy**.
