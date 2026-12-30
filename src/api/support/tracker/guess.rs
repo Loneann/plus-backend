@@ -36,7 +36,8 @@ use super::{
 		params
 	},
 	settings::AiSettings,
-	store::{refresh_search, write_event}
+	store::{refresh_search, write_event},
+	titles
 };
 use crate::api::{
 	ApiState,
@@ -275,10 +276,10 @@ struct InFlight {
 	input_hash: Option<String>
 }
 
-struct Key {
-	organization: String,
-	key_ref: String,
-	secret: String
+pub(super) struct Key {
+	pub(super) organization: String,
+	pub(super) key_ref: String,
+	pub(super) secret: String
 }
 
 struct Stored<'a> {
@@ -290,14 +291,14 @@ struct Stored<'a> {
 	batch: bool
 }
 
-struct Run<'a> {
-	id: Uuid,
-	status: &'a str,
-	issue_ids: Vec<Uuid>,
-	requests: usize,
-	retries: usize,
-	batch_id: Option<String>,
-	error: Option<String>
+pub(super) struct Run<'a> {
+	pub(super) id: Uuid,
+	pub(super) status: &'a str,
+	pub(super) issue_ids: Vec<Uuid>,
+	pub(super) requests: usize,
+	pub(super) retries: usize,
+	pub(super) batch_id: Option<String>,
+	pub(super) error: Option<String>
 }
 
 type Item = (Claimed, Prepared);
@@ -311,7 +312,7 @@ fn model_of(ai: &AiSettings, fallback: &str) -> String {
 	}
 }
 
-async fn names_of(
+pub(super) async fn names_of(
 	db: &impl ConnectionTrait,
 	contact_id: Uuid
 ) -> Result<Vec<String>, DbErr> {
@@ -426,7 +427,7 @@ async fn release(db: &impl ConnectionTrait, ids: Vec<Uuid>) -> Result<(), DbErr>
 	Ok(())
 }
 
-async fn record_usage(
+pub(super) async fn record_usage(
 	state: &ApiState,
 	organization: Option<String>,
 	model: &str,
@@ -448,11 +449,11 @@ async fn record_usage(
 		..Default::default()
 	};
 	if let Err(error) = row.insert(&state.database).await {
-		tracing::warn!(%error, "couldn't record an issue guess's usage");
+		tracing::warn!(%error, "couldn't record Haiku usage");
 	}
 }
 
-async fn log_run(
+pub(super) async fn log_run(
 	db: &impl ConnectionTrait,
 	key: &Key,
 	model: &str,
@@ -589,7 +590,11 @@ async fn answer(
 	}
 }
 
-async fn switch_key(state: &ApiState, key_ref: &str) -> Result<(), DbErr> {
+pub(super) async fn switch_key(
+	state: &ApiState,
+	key_ref: &str,
+	by: &str
+) -> Result<(), DbErr> {
 	let settings = state.settings.get();
 	let Some(entry) = pacing::organization_of(&settings.support_agent, key_ref) else {
 		return Ok(());
@@ -598,7 +603,7 @@ async fn switch_key(state: &ApiState, key_ref: &str) -> Result<(), DbErr> {
 	if let Err(error) = pacing::raise(
 		state,
 		alerts::AGENT_KEY_SWITCH,
-		json!({ "from": entry.organization, "empty_until": until, "by": "issue_tracker" })
+		json!({ "from": entry.organization, "empty_until": until, "by": by })
 	)
 	.await
 	{
@@ -631,7 +636,7 @@ async fn run_live(
 			.await
 		{
 			Err(CallError::OutOfCredit) => {
-				switch_key(state, &key.key_ref).await?;
+				switch_key(state, &key.key_ref, "issue_tracker").await?;
 				let mut rest = vec![item.issue_id];
 				rest.extend(pending.map(|(item, _)| item.issue_id));
 				return Ok(Some(rest));
@@ -705,7 +710,7 @@ async fn submit_batch(
 			}
 		}
 		Err(CallError::OutOfCredit) => {
-			switch_key(state, &key.key_ref).await?;
+			switch_key(state, &key.key_ref, "issue_tracker").await?;
 			release(db, ids).await?;
 		}
 		Err(CallError::Failed(error)) => {
@@ -879,7 +884,12 @@ async fn tick(state: &ApiState) -> Result<(), DbErr> {
 		key_ref,
 		secret: secret.to_owned()
 	};
-	let room = u64::from(ai.daily_cap).saturating_sub(used_today(db).await?);
+	let cap = u64::from(ai.daily_cap);
+	let room = cap.saturating_sub(used_today(db).await?);
+	if let Err(error) = titles::run(state, &key, &model, room).await {
+		tracing::warn!(%error, "the ticket title pass failed");
+	}
+	let room = cap.saturating_sub(used_today(db).await?);
 	let run_id = Uuid::new_v4();
 	let mut claimed = claim(db, run_id, true, BATCH_MAX).await?;
 	if room > 0 {

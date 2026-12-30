@@ -51,6 +51,7 @@ use crate::{
 		deliveries::{self, Outgoing, SECONDARY, SUCCESS},
 		encrypted::open_delivery_components,
 		localized,
+		messages,
 		persona,
 		requests,
 		settings::{AgentMode, SupportSettings},
@@ -234,24 +235,34 @@ pub(super) async fn say(
 	}
 	card.plain = true;
 	let last = card.parts(say.content) - 1;
+	let mut extra = say.extra;
+	let mut reply_to = extra.get(REPLY_TO).cloned();
+	if last > 0
+		&& let Some(fields) = extra.as_object_mut()
+	{
+		fields.remove(REPLY_TO);
+	}
 	for part in 0..last {
 		let piece = Card {
 			part,
 			files: Vec::new(),
 			..card.clone()
 		};
+		let mut extra = json!({ CARD: piece.to_value() });
+		if let Some(target) = reply_to.take() {
+			extra[REPLY_TO] = target;
+		}
 		deliveries::enqueue_message(db, cipher, Outgoing {
 			discord_user_id,
 			ticket_id: say.ticket_id,
 			message_id: say.message_id,
 			content: say.content,
 			components: json!([]),
-			extra: json!({ CARD: piece.to_value() })
+			extra
 		})
 		.await?;
 	}
 	card.part = last;
-	let mut extra = say.extra;
 	extra[CARD] = card.to_value();
 	deliveries::enqueue_message(db, cipher, Outgoing {
 		discord_user_id,
@@ -331,6 +342,53 @@ pub(super) fn solved_row(ticket_id: Uuid) -> Value {
 
 pub(super) const SOLVED_BUTTONS: &str = "solved_buttons";
 pub(super) const RESEND: &str = "resend";
+/// The Discord message a delivery goes out as a reply to.
+pub(super) const REPLY_TO: &str = "reply_to";
+
+/// The Discord message `message` answers, if it went through Discord.
+pub(super) async fn answered_message(
+	db: &impl ConnectionTrait,
+	message: &support_messages::Model
+) -> Result<Option<String>, DbErr> {
+	let Some(id) = message.reply_to_id else {
+		return Ok(None);
+	};
+	Ok(SupportMessages::find_by_id(id)
+		.filter(support_messages::Column::DeletedAt.is_null())
+		.filter(messages::player_visible())
+		.one(db)
+		.await?
+		.and_then(|target| target.discord_message_id))
+}
+
+/// The contact's support message that is this message on Discord. A long
+/// message is several there, which only its deliveries know.
+pub(super) async fn message_sent_as(
+	db: &impl ConnectionTrait,
+	contact: &support_contacts::Model,
+	discord_message_id: &str
+) -> Result<Option<i64>, DbErr> {
+	let stored = SupportMessages::find()
+		.inner_join(SupportTickets)
+		.filter(support_messages::Column::DiscordMessageId.eq(discord_message_id))
+		.filter(support_tickets::Column::ContactId.eq(contact.id))
+		.one(db)
+		.await?;
+	if let Some(message) = stored {
+		return Ok(Some(message.id));
+	}
+	Ok(SupportDeliveries::find()
+		.inner_join(SupportTickets)
+		.filter(support_tickets::Column::ContactId.eq(contact.id))
+		.filter(support_deliveries::Column::Kind.eq(SupportDeliveryKind::Deliver))
+		.filter(Expr::cust_with_values(
+			"support_deliveries.payload->>'discord_message_id' = $1",
+			[discord_message_id]
+		))
+		.one(db)
+		.await?
+		.and_then(|delivery| delivery.message_id))
+}
 
 /// The Discord message a delivery became. Deliveries acked before it was kept
 /// on them only have it on the support message.
@@ -697,6 +755,12 @@ pub(super) async fn resend_missed(
 			if let Some(solved) = row.payload.get(SOLVED_BUTTONS) {
 				extra[SOLVED_BUTTONS] = solved.clone();
 			}
+			if let Some(id) = row.message_id
+				&& let Some(message) = SupportMessages::find_by_id(id).one(db).await?
+				&& let Some(target) = answered_message(db, &message).await?
+			{
+				extra[REPLY_TO] = json!(target);
+			}
 			say(db, cipher, discord_user_id, Say {
 				ticket_id: Some(ticket.id),
 				message_id: row.message_id,
@@ -844,6 +908,7 @@ pub(super) fn guess_kind(file_name: &str) -> SupportAttachmentKind {
 	match attachments::extension(file_name).as_deref() {
 		Some("png" | "jpg" | "gif" | "webp" | "mp4" | "mov" | "webm") =>
 			SupportAttachmentKind::Screenshot,
+		Some("jar" | "zip" | "sparkprofile") => SupportAttachmentKind::File,
 		_ => attachments::kind_for(file_name, Sniffed::Text)
 	}
 }
@@ -932,7 +997,8 @@ fn fits_daily(used_today: &mut u64, file_name: &str, size: u64, daily: u64) -> b
 pub(super) struct DiscordSource<'a> {
 	pub(super) discord_user_id: &'a str,
 	pub(super) dm_channel_id: &'a str,
-	pub(super) discord_message_id: &'a str
+	pub(super) discord_message_id: &'a str,
+	pub(super) reply_to: Option<&'a str>
 }
 
 pub(super) struct Stored {
@@ -985,6 +1051,7 @@ async fn store_into(
 	stored: &mut Stored
 ) -> SupportResult<()> {
 	let mut wrong_type = Vec::new();
+	let mut refused = Vec::new();
 	let mut used_today = attachments::used_today(db, message).await?;
 	let kept = intake.count();
 	let now = Utc::now();
@@ -1023,6 +1090,7 @@ async fn store_into(
 						&file.file_name,
 						&copy::discord_time(retry_at)
 					));
+					refused.push(copy::refused_daily(&file.file_name));
 					continue;
 				}
 				let id = Uuid::now_v7();
@@ -1099,6 +1167,7 @@ async fn store_into(
 				}
 			}
 			Fetched::WrongType(name) => {
+				refused.push(copy::refused_type(&name));
 				wrong_type.push(name);
 				continue;
 			}
@@ -1120,6 +1189,7 @@ async fn store_into(
 					&file.file_name,
 					&copy::discord_time(retry_at)
 				));
+				refused.push(copy::refused_daily(&file.file_name));
 				continue;
 			}
 			Fetched::TooBig(name) => {
@@ -1127,10 +1197,20 @@ async fn store_into(
 					attachments::reference_cap(&name, &settings.limits),
 					&name
 				));
+				refused.push(copy::refused_size(&name));
 				continue;
 			}
 		};
 		stored.added.push(row.insert(db).await?);
+	}
+	if !refused.is_empty() {
+		messages::system_note(
+			db,
+			cipher,
+			message.ticket_id,
+			&copy::files_refused(&refused)
+		)
+		.await?;
 	}
 	if !wrong_type.is_empty() {
 		stored.notes.insert(0, copy::wrong_types(&wrong_type, kept));
@@ -1146,8 +1226,83 @@ async fn store_into(
 #[cfg(test)]
 mod tests {
 	use chrono::TimeDelta;
+	use migrations::{Migrator, MigratorTrait};
+	use s3::{Region, creds::Credentials};
+	use sea_orm::Database;
 
-	use super::{cdn_url, fits_daily, typing_gap, url_expires_at};
+	use super::*;
+
+	#[tokio::test]
+	async fn staff_see_which_files_were_refused() {
+		let Ok(url) = std::env::var("SUPPORT_TEST_DATABASE_URL") else {
+			return;
+		};
+		let db = Database::connect(url).await.expect("test step");
+		Migrator::up(&db, None).await.expect("test step");
+		let id = Uuid::new_v4();
+		db.execute_unprepared(&format!(
+			"INSERT INTO support_contacts (id, discord_user_id) VALUES ('{id}', '{id}'); \
+			 INSERT INTO support_tickets (id, contact_id, source, status) VALUES ('{id}', \
+			 '{id}', 'discord', 'open')"
+		))
+		.await
+		.expect("test step");
+		let cipher =
+			MessageCipher::from_config("a:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=", "a")
+				.expect("test step")
+				.expect("test step");
+		let message = messages::insert(&db, &cipher, messages::NewMessage {
+			ticket_id: id,
+			author_kind: Some(SupportAuthorKind::Contact),
+			channel: Some(SupportChannel::Discord),
+			content: "",
+			..Default::default()
+		})
+		.await
+		.expect("test step");
+		let bucket = Bucket::new(
+			"test",
+			Region::Custom {
+				region: "test".to_owned(),
+				endpoint: "http://127.0.0.1:1".to_owned()
+			},
+			Credentials::anonymous().expect("test step")
+		)
+		.expect("test step");
+		let source = DiscordSource {
+			discord_user_id: "1",
+			dm_channel_id: "2",
+			discord_message_id: "3",
+			reply_to: None
+		};
+		let stored = store_files(
+			&db,
+			&bucket,
+			&cipher,
+			&SupportSettings::default(),
+			&message,
+			&source,
+			Intake {
+				fetched: vec![Fetched::WrongType("setup.exe".to_owned())],
+				sent: 1,
+				max: 5
+			}
+		)
+		.await
+		.expect("test step");
+		assert!(stored.added.is_empty());
+		let note = SupportMessages::find()
+			.filter(support_messages::Column::TicketId.eq(id))
+			.filter(support_messages::Column::Internal.eq(true))
+			.one(&db)
+			.await
+			.expect("test step")
+			.expect("a staff note");
+		assert_eq!(
+			cipher.decrypt(&note.content).expect("test step"),
+			"The player sent setup.exe (not a file type we accept), but we refused it."
+		);
+	}
 
 	#[test]
 	fn typing_gaps_grow_with_length_and_stop_at_four_seconds() {

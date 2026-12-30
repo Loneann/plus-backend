@@ -12,6 +12,7 @@ mod incidents;
 pub(in crate::api::support) mod issue_admin;
 pub(in crate::api::support) mod issues;
 mod kb;
+mod log_notes;
 pub(in crate::api) mod macros;
 mod needs_you;
 mod notify;
@@ -34,6 +35,7 @@ mod stats;
 pub(in crate::api::support) mod test_builds;
 pub(in crate::api) mod tickets;
 mod tracked;
+mod translations;
 pub(in crate::api) mod views;
 
 use aide::axum::{
@@ -137,6 +139,10 @@ pub(super) fn router() -> ApiRouter<ApiState> {
 			get_with(attachments::content, attachments::doc)
 		)
 		.api_route(
+			"/admin/support/attachments/{id}/notes",
+			post_with(log_notes::create, log_notes::doc)
+		)
+		.api_route(
 			"/admin/support/tickets/{id}/split",
 			post_with(split::split, split::split_doc)
 		)
@@ -190,6 +196,10 @@ pub(super) fn router() -> ApiRouter<ApiState> {
 		.api_route(
 			"/admin/support/tickets/{id}/suggestions",
 			get_with(rules::suggestions, rules::suggestions_doc)
+		)
+		.api_route(
+			"/admin/support/tickets/{id}/suggestions/{rule_id}",
+			delete_with(rules::dismiss, rules::dismiss_doc)
 		)
 		.api_route(
 			"/admin/support/macros",
@@ -292,6 +302,15 @@ pub(super) fn router() -> ApiRouter<ApiState> {
 			"/admin/support/me/public-name",
 			get_with(public_name::get, public_name::get_doc)
 				.put_with(public_name::put, public_name::put_doc)
+		)
+		.api_route(
+			"/admin/support/me/languages",
+			get_with(translations::get_languages, translations::get_languages_doc)
+				.put_with(translations::put_languages, translations::put_languages_doc)
+		)
+		.api_route(
+			"/admin/support/tickets/{id}/translations",
+			post_with(translations::translate, translations::translate_doc)
 		)
 		.api_route(
 			"/admin/support/staff",
