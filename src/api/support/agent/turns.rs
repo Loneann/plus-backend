@@ -76,6 +76,7 @@ use crate::{
 			discord,
 			escalation,
 			events,
+			fix_wait::WAITING_FIX,
 			guardrails::{self, HUMAN_ONLY, SELF_HARM},
 			held,
 			incidents,
@@ -399,19 +400,24 @@ async fn last_reopen(
 async fn paused_ownership(
 	db: &impl ConnectionTrait,
 	ticket_id: Uuid,
-	since: DateTime<FixedOffset>
+	since: DateTime<FixedOffset>,
+	now: DateTime<FixedOffset>
 ) -> Result<TimeDelta, DbErr> {
 	let rows = SupportEvents::find()
 		.filter(support_events::Column::TicketId.eq(ticket_id))
 		.filter(
-			support_events::Column::Kind
-				.is_in([escalation::EVENT_KIND, incidents::EVENT_KIND])
+			support_events::Column::Kind.is_in([
+				escalation::EVENT_KIND,
+				incidents::EVENT_KIND,
+				"status"
+			])
 		)
 		.order_by_asc(support_events::Column::Id)
 		.all(db)
 		.await?;
 	let mut escalated = false;
 	let mut in_incident = false;
+	let mut waiting_fix = false;
 	let mut paused_from: Option<DateTime<FixedOffset>> = None;
 	let mut total = TimeDelta::zero();
 	for event in rows {
@@ -421,9 +427,10 @@ async fn paused_ownership(
 			(escalation::EVENT_KIND, Some("cleared")) => escalated = false,
 			(incidents::EVENT_KIND, Some(incidents::JOIN)) => in_incident = true,
 			(incidents::EVENT_KIND, Some(incidents::DETACH)) => in_incident = false,
+			("status", _) => waiting_fix = event.data["reason"] == WAITING_FIX,
 			_ => continue
 		}
-		match (escalated || in_incident, paused_from) {
+		match (escalated || in_incident || waiting_fix, paused_from) {
 			(true, None) => paused_from = Some(event.created_at),
 			(false, Some(from)) => {
 				let start = from.max(since);
@@ -433,6 +440,9 @@ async fn paused_ownership(
 			}
 			_ => {}
 		}
+	}
+	if let Some(from) = paused_from {
+		total += now - from.max(since);
 	}
 	Ok(total)
 }
@@ -602,7 +612,7 @@ pub(super) async fn over_caps(
 	{
 		let given = agent_stint(db, ticket).await?.since;
 		let since = reopened.map_or(given, |reopened| reopened.max(given));
-		let paused = paused_ownership(db, ticket.id, since).await?;
+		let paused = paused_ownership(db, ticket.id, since, now.fixed_offset()).await?;
 		if now.fixed_offset() - since - paused
 			> TimeDelta::days(i64::from(caps.ownership_days))
 		{
@@ -1698,6 +1708,44 @@ mod tests {
 		assert!(!answered().await);
 		say(SupportAuthorKind::Contact, false).await;
 		assert!(needs_turn().await);
+	}
+
+	#[tokio::test]
+	async fn waiting_for_a_fix_pauses_the_ownership_cap() {
+		let Some((db, ticket)) = scratch_ticket().await else {
+			return;
+		};
+		db.execute_unprepared(&format!(
+			"UPDATE support_tickets SET created_at = now() - interval '9 days' WHERE id \
+			 = '{}'",
+			ticket.id
+		))
+		.await
+		.expect("test step");
+		let ticket = SupportTickets::find_by_id(ticket.id)
+			.one(&db)
+			.await
+			.expect("test step")
+			.expect("test step");
+		let agent = SupportAgentSettings::default();
+		for (days_ago, to, reason, expected) in [
+			(8, "on_hold", "agent", Some("cap")),
+			(7, "on_hold", WAITING_FIX, None),
+			(1, "open", "contact_reply", None)
+		] {
+			db.execute_unprepared(&format!(
+				"INSERT INTO support_events (ticket_id, kind, data, created_at) VALUES \
+				 ('{}', 'status', '{}', now() - interval '{days_ago} days')",
+				ticket.id,
+				json!({ "to": to, "reason": reason })
+			))
+			.await
+			.expect("test step");
+			let stop = over_caps(&db, &agent, &ticket, Utc::now())
+				.await
+				.expect("test step");
+			assert_eq!(stop, expected, "{reason}");
+		}
 	}
 
 	#[tokio::test]
