@@ -293,6 +293,13 @@ pub(in crate::api) enum ServiceEvent {
 		roles: Vec<ServerRole>,
 		#[serde(default)]
 		guild_id: Option<String>
+	},
+	/// Whether a player is in the Polyfrost server. No join date means they
+	/// aren't.
+	Member {
+		discord_user_id: String,
+		#[serde(deserialize_with = "Option::deserialize")]
+		guild_joined_at: Option<DateTime<Utc>>
 	}
 }
 
@@ -591,6 +598,22 @@ async fn handle_text(
 					guild_id,
 					at: Utc::now()
 				});
+			}
+			ServiceEvent::Member {
+				discord_user_id,
+				guild_joined_at
+			} => {
+				// With a minimum member age, the stored date decides whether a held
+				// message may open a ticket, so it has to stay what it was when the
+				// player wrote.
+				if state.settings.get().support.alt.min_member_days == 0 {
+					contacts::record_membership(
+						&state.database,
+						&discord_user_id,
+						guild_joined_at
+					)
+					.await?;
+				}
 			}
 		}
 		return Ok(());
@@ -1236,4 +1259,29 @@ async fn finish_intake(
 		rules::spawn(state, &message);
 	}
 	Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+	use serde_json::json;
+
+	use super::ServiceEvent;
+
+	#[test]
+	fn only_an_explicit_null_says_a_player_left() {
+		let left = json!({
+			"type": "Member",
+			"discord_user_id": "5",
+			"guild_joined_at": null
+		});
+		assert!(matches!(
+			serde_json::from_value(left),
+			Ok(ServiceEvent::Member {
+				guild_joined_at: None,
+				..
+			})
+		));
+		let unknown = json!({ "type": "Member", "discord_user_id": "5" });
+		assert!(serde_json::from_value::<ServiceEvent>(unknown).is_err());
+	}
 }
