@@ -57,6 +57,8 @@ use crate::{
 				approvals,
 				audit,
 				canary,
+				filing,
+				friction,
 				org_usage,
 				pacing,
 				recovery,
@@ -152,6 +154,7 @@ pub(in crate::api) fn spawn_support_sweepers(state: ApiState) {
 	);
 	turns::spawn_self_harm_worker(state.clone());
 	audit::spawn_audit(state.clone());
+	friction::spawn_friction_watch(state.clone());
 	org_usage::spawn_usage_pull(state.clone());
 	canary::spawn_canary_check(state.clone());
 	let clocks = state.clone();
@@ -192,6 +195,7 @@ async fn run_clocks(state: &ApiState) -> bool {
 	enqueued |= logged("agent pauses", pause::sweep(state).await);
 	logged("agent recovery", recovery::sweep(state).await.map(|()| false));
 	enqueued |= logged("agent watchdog", watchdog::sweep(state, *BOOTED).await);
+	logged("bug filing", filing::sweep(state).await.map(|()| false));
 	enqueued |= logged("link approvals", approvals::expire(state).await);
 	logged("agent pacing", pacing::refresh(state).await.map(|()| false));
 	enqueued
