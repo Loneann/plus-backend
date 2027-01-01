@@ -183,6 +183,7 @@ pub(super) async fn deliver_for(state: &ApiState, contact_id: Uuid) -> SupportRe
 			author_user_id: user.as_ref().map(|user| user.id),
 			channel: row.channel,
 			discord_message_id: row.discord_message_id.clone(),
+			reply_to_id: row.reply_to_id,
 			idempotency_key: row.idempotency_key.clone(),
 			queued_at: Some(row.created_at),
 			created_at: None
@@ -535,7 +536,8 @@ async fn attach_files(
 			&DiscordSource {
 				discord_user_id,
 				dm_channel_id,
-				discord_message_id
+				discord_message_id,
+				reply_to: None
 			},
 			Intake {
 				fetched,
@@ -549,6 +551,27 @@ async fn attach_files(
 	if target.row.channel == SupportChannel::Discord {
 		let notes =
 			discord_notes(settings, &claimed, kept, &files.too_big, files.too_many);
+		let refused: Vec<String> = claimed
+			.wrong_type
+			.iter()
+			.map(|file| copy::refused_type(file))
+			.chain(files.too_big.iter().map(|file| copy::refused_size(file)))
+			.chain(
+				claimed
+					.over_daily
+					.iter()
+					.map(|(file, _)| copy::refused_daily(file))
+			)
+			.collect();
+		if !refused.is_empty() {
+			messages::system_note(
+				db,
+				cipher,
+				message.ticket_id,
+				&copy::files_refused(&refused)
+			)
+			.await?;
+		}
 		if !notes.is_empty()
 			&& let Some(discord_user_id) = target.discord_user_id
 		{

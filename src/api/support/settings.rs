@@ -419,7 +419,6 @@ pub(crate) struct SupportAgentSettings {
 	pub(crate) turn_lock_secs: u64,
 	pub(crate) pause_minutes: u64,
 	pub(crate) error_trip: u32,
-	pub(crate) downgrade_min_sample: u32,
 	pub(crate) persona_test: bool,
 	pub(crate) persona_arm: Option<PersonaArm>,
 	/// Personas whose replies go out on Discord one message per line.
@@ -440,7 +439,34 @@ pub(crate) struct SupportAgentSettings {
 	pub(crate) overflow: bool,
 	pub(crate) live_prompt_version: Option<String>,
 	pub(crate) live_model: Option<String>,
-	pub(crate) canary: Option<AgentCanary>
+	pub(crate) canary: Option<AgentCanary>,
+	pub(crate) friction: AgentFriction
+}
+
+/// When a pattern that annoys players is common enough to file a bug issue for.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub(crate) struct AgentFriction {
+	pub(crate) enabled: bool,
+	pub(crate) repo: String,
+	pub(crate) min_tickets: u32,
+	pub(crate) min_share_percent: u32,
+	pub(crate) issues_per_day: u32,
+	pub(crate) refile_after_days: u32
+}
+
+impl Default for AgentFriction {
+	/// Off, because Lonean has no repository for the agent's own bugs yet.
+	fn default() -> Self {
+		Self {
+			enabled: false,
+			repo: "Loneann/plus-backend".to_owned(),
+			min_tickets: 5,
+			min_share_percent: 1,
+			issues_per_day: 2,
+			refile_after_days: 14
+		}
+	}
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -476,6 +502,13 @@ pub(crate) struct AgentCaps {
 	pub(crate) turns_per_contact_per_day: u32,
 	pub(crate) turns_per_hour: u32,
 	pub(crate) linked_first_percent: u32
+}
+
+impl AgentCaps {
+	/// Turns in an hour after which Discord-only players are refused.
+	pub(crate) fn linked_first_turns(&self) -> u64 {
+		u64::from(self.turns_per_hour) * u64::from(self.linked_first_percent) / 100
+	}
 }
 
 impl Default for AgentCaps {
@@ -587,7 +620,6 @@ impl Default for SupportAgentSettings {
 			turn_lock_secs: 5 * MINUTE,
 			pause_minutes: 30,
 			error_trip: 5,
-			downgrade_min_sample: 20,
 			persona_test: true,
 			persona_arm: None,
 			split_personas: strings(&["Support A", "Support B", "Support C"]),
@@ -689,7 +721,8 @@ impl Default for SupportAgentSettings {
 			overflow: false,
 			live_prompt_version: None,
 			live_model: None,
-			canary: None
+			canary: None,
+			friction: AgentFriction::default()
 		}
 	}
 }
@@ -875,10 +908,6 @@ impl SupportAgentSettings {
 				"support_agent.error_trip must be positive"
 			),
 			(
-				self.downgrade_min_sample <= 100_000,
-				"support_agent.downgrade_min_sample must be at most 100000"
-			),
-			(
 				screening.cutoff_flags > 0
 					&& screening.cutoff_window_days > 0
 					&& screening.cutoff_days > 0,
@@ -924,6 +953,16 @@ impl SupportAgentSettings {
 					),
 				"support_agent.canary needs a prompt_version, a share from 1 to 50, and \
 				 labels of up to 100 characters"
+			),
+			(
+				valid_repo(&self.friction.repo)
+					&& self.friction.min_tickets > 0
+					&& (1..=100).contains(&self.friction.min_share_percent)
+					&& (1..=10).contains(&self.friction.issues_per_day)
+					&& (1..=365).contains(&self.friction.refile_after_days),
+				"support_agent.friction needs a repo like owner/repo, a positive \
+				 min_tickets, a min_share_percent from 1 to 100, issues_per_day from 1 \
+				 to 10 and refile_after_days from 1 to 365"
 			)
 		];
 		match rules.into_iter().find(|(valid, _)| !valid) {
@@ -1234,6 +1273,7 @@ mod tests {
 	use uuid::Uuid;
 
 	use super::{
+		AgentFriction,
 		AgentKey,
 		AgentMode,
 		SupportAgentSettings,
@@ -1420,6 +1460,25 @@ mod tests {
 		assert!(agent.validate().is_err());
 		agent.key_pool = vec![key("one", Some(32))];
 		assert!(agent.validate().is_err());
+	}
+
+	#[test]
+	fn friction_is_off_and_its_limits_are_checked() {
+		let agent = SupportAgentSettings::default();
+		assert!(!agent.friction.enabled);
+		assert_eq!(agent.friction.repo, "Loneann/plus-backend");
+		let broken: [fn(&mut AgentFriction); 5] = [
+			|friction| friction.repo.clear(),
+			|friction| friction.min_tickets = 0,
+			|friction| friction.min_share_percent = 101,
+			|friction| friction.issues_per_day = 11,
+			|friction| friction.refile_after_days = 0
+		];
+		for change in broken {
+			let mut agent = SupportAgentSettings::default();
+			change(&mut agent.friction);
+			assert!(agent.validate().is_err());
+		}
 	}
 
 	#[test]

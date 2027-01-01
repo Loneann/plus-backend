@@ -11,6 +11,15 @@ pub(crate) const MARKED_NO_REPLY: &str =
 pub(crate) const BUG_FILED_SOLVED: &str = "Solved for now: bug filed. You'll hear here \
                                            when the fix ships. Reply if anything \
                                            changes.";
+pub(crate) const WAITING_FOR_FIX: &str = "Bug filed. This ticket stays open until it's \
+                                          fixed, and you'll hear here when it is. Reply \
+                                          if anything changes.";
+pub(crate) const FIX_SHIPPED_ASK: &str = "Is it fixed for you now? Let us know here.";
+pub(crate) const FIX_WAIT_OVER: &str =
+	"This ticket was on hold for a bug that is now closed or no longer linked, and no fix \
+	 message went out for it. Check if it's fixed, then tell the player or resolve this.";
+pub(crate) const PLAYER_UNANSWERED: &str =
+	"The player wrote last and got no answer they can see. Answer them.";
 pub(crate) const PENDING_REMINDER: &str = "Still need help? Reply here.";
 pub(crate) const NEW_TICKET_SUBJECT: &str = "New ticket";
 pub(crate) const GREETING_ONLY: &str = "What do you need help with? Describe the \
@@ -80,10 +89,11 @@ pub(crate) fn alt_unsolved(limit: u32) -> String {
 pub(crate) const ALT_PRESS: &str = "Open your ticket from the Support page in \
                                     Vexmine Client, or link your Minecraft account and \
                                     press Open a ticket again.";
-pub(crate) const ACCEPTED_TYPES: &str = "Save logs as .log, .txt or .json, pictures as \
-                                         .png, .jpg, .webp or .gif and videos as .mp4, \
-                                         .mov or .webm (up to 50 MB), then send them \
-                                         again.";
+pub(crate) const ACCEPTED_TYPES: &str =
+	"We take logs (.log, .txt, .json), pictures (.png, .jpg, .webp, .gif), videos \
+	 (.mp4, .mov, .webm) and .zip, .jar or .sparkprofile files. Videos and those last \
+	 three can be up to 50 MB. Don't rename a file to change its type. Put anything \
+	 else in a .zip.";
 pub(crate) const LINK_BUTTON: &str = "Link Minecraft account";
 pub(crate) const LINK_BUTTON_PROMPT: &str =
 	"Use this link to connect your Minecraft account. It works once, for 15 minutes.";
@@ -302,6 +312,25 @@ pub(crate) fn wrong_types(skipped: &[String], kept: usize) -> String {
 	}
 	lines.push(ACCEPTED_TYPES.to_owned());
 	lines.join("\n")
+}
+
+pub(crate) fn refused_type(file: &str) -> String {
+	format!("{file} (not a file type we accept)")
+}
+
+pub(crate) fn refused_size(file: &str) -> String { format!("{file} (too big)") }
+
+pub(crate) fn refused_daily(file: &str) -> String {
+	format!("{file} (over today's limit for this ticket)")
+}
+
+/// Shown to staff only.
+pub(crate) fn files_refused(files: &[String]) -> String {
+	format!(
+		"The player sent {}, but we refused {}.",
+		files.join(", "),
+		if files.len() == 1 { "it" } else { "them" }
+	)
 }
 
 pub(crate) fn reference_too_big(limit: u64, file: &str) -> String {
@@ -619,6 +648,10 @@ pub(crate) fn moved_to_new_ticket_elsewhere(
 	)
 }
 
+pub(crate) fn opened_new_ticket(number: i64) -> String {
+	format!("Opened a new ticket for the other problem, #{number}")
+}
+
 pub(crate) fn split_from(number: i64) -> String { format!("Split from ticket #{number}") }
 pub(crate) const OS_WINDOWS: &str = "Windows";
 pub(crate) const OS_MACOS: &str = "macOS";
@@ -641,6 +674,12 @@ pub(crate) fn release_github(version: &str) -> String {
 
 pub(crate) const RELEASE_SELF: &str = "It's fixed on our side. Nothing to update.";
 pub(crate) const RELEASE_NONE: &str = "It's fixed. Reply here if you still see it.";
+pub(crate) const ISSUE_CLOSED_FIXED: &str =
+	"Closed because support resolved the tickets linked to this issue as fixed. Reopen \
+	 it if the bug is still there.";
+pub(crate) const ISSUE_CLOSED_NOT_A_BUG: &str =
+	"Closed because the support tickets linked to this issue turned out not to be a bug \
+	 here. Reopen it if there is one.";
 pub(crate) const ISSUE_NOT_PLANNED: &str = "The developers decided not to change this. \
                                             Reply here if it's still a problem for you.";
 pub(crate) const RELEASE_TEST_BUILD: &str =
@@ -853,9 +892,9 @@ mod tests {
 			"You sent 7 files in one message, and I can take 5. I added the first 5. \
 			 Send the other 2 in a new message."
 		);
-		let text = wrong_types(&["mods.zip".to_owned(), "a.exe".to_owned()], 2);
+		let text = wrong_types(&["setup.exe".to_owned(), "a.exe".to_owned()], 2);
 		assert!(text.starts_with(
-			"I couldn't add 2 of your files:\nmods.zip isn't a file type we accept."
+			"I couldn't add 2 of your files:\nsetup.exe isn't a file type we accept."
 		));
 		assert!(text.contains("The other 2 got through."));
 	}

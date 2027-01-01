@@ -9,14 +9,19 @@ pub(in crate::api) mod evals;
 pub(in crate::api) mod events;
 pub(in crate::api) mod fanout;
 mod files;
+pub(in crate::api) mod filing;
 pub(in crate::api) mod findings;
+pub(in crate::api) mod friction;
 mod gaps;
 pub(in crate::api) mod handoff;
 pub(in crate::api::support) mod issues;
 mod library;
+mod new_ticket;
 pub(in crate::api) mod org_usage;
 pub(in crate::api) mod pacing;
+mod progress;
 pub(in crate::api) mod quality;
+pub(in crate::api) mod recovery;
 pub(in crate::api) mod regression;
 mod releases;
 mod reply;
@@ -26,11 +31,12 @@ mod tickets;
 pub(in crate::api) mod tracked;
 pub(in crate::api) mod triage;
 pub(in crate::api) mod turns;
-mod update;
+pub(super) mod update;
 mod usage;
 pub(in crate::api) mod watchdog;
 
 pub(in crate::api) use turns::live;
+pub(in crate::api::support) use update::agent_subject;
 
 use std::{
 	net::IpAddr,
@@ -329,6 +335,14 @@ pub(super) fn router() -> ApiRouter<ApiState> {
 			put_with(approvals::decide, approvals::decide_doc)
 		)
 		.api_route(
+			"/admin/support/link-sites",
+			get_with(approvals::list_sites, approvals::list_sites_doc)
+		)
+		.api_route(
+			"/admin/support/link-sites/{host}",
+			put_with(approvals::decide_site, approvals::decide_site_doc)
+		)
+		.api_route(
 			"/admin/support/tickets/{id}/drafts/{message_id}/send",
 			post_with(drafts::send, drafts::send_doc)
 		)
@@ -339,6 +353,10 @@ pub(super) fn router() -> ApiRouter<ApiState> {
 		.api_route(
 			"/agent/support/tickets/{id}/turn/{turn_id}",
 			delete_with(turns::end, turns::end_doc)
+		)
+		.api_route(
+			"/agent/support/tickets/{id}/progress",
+			post_with(progress::progress, progress::progress_doc)
 		)
 		.api_route(
 			"/agent/support/tickets/{id}/screen",
@@ -436,6 +454,10 @@ pub(super) fn router() -> ApiRouter<ApiState> {
 		.api_route(
 			"/agent/support/tickets/{id}/issue-link",
 			post_with(issues::link, issues::link_doc)
+		)
+		.api_route(
+			"/agent/support/tickets/{id}/new-ticket",
+			post_with(new_ticket::open, new_ticket::doc)
 		)
 		.api_route(
 			"/agent/support/code/search",

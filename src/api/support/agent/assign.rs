@@ -28,6 +28,7 @@ use crate::api::support::{
 pub(in crate::api) const PAUSE_EVENT: &str = "agent_pause";
 pub(super) const INTAKE_VIA: &str = "intake";
 pub(super) const CATEGORY_PICK_VIA: &str = "category_pick";
+pub(super) const SWITCHED_ON_VIA: &str = "switched_on";
 
 const NO_RETAKE: [&str; 4] = ["handoff", "release", "assign", PAUSE_EVENT];
 
@@ -99,7 +100,7 @@ pub(in crate::api) async fn take_new(
 	ticket: support_tickets::Model
 ) -> Result<support_tickets::Model, DbErr> {
 	match plan.intake {
-		Intake::Take => assign_agent(db, ticket, INTAKE_VIA).await,
+		Intake::Take => assign_agent(db, ticket, INTAKE_VIA, None).await,
 		Intake::Pause(reason) => {
 			events::write(
 				db,
@@ -132,7 +133,7 @@ pub(in crate::api) async fn on_category_pick(
 	if earlier > 0 {
 		return Ok(ticket);
 	}
-	take(db, agent, ticket, CATEGORY_PICK_VIA).await
+	take(db, agent, ticket, CATEGORY_PICK_VIA, None).await
 }
 
 async fn pause_reason(
@@ -151,11 +152,12 @@ async fn pause_reason(
 	pacing::new_ticket_pause(db, agent, ticket.category.as_deref()).await
 }
 
-async fn take(
+pub(super) async fn take(
 	db: &impl ConnectionTrait,
 	agent: &SupportAgentSettings,
 	ticket: support_tickets::Model,
-	via: &str
+	via: &str,
+	wake: Option<&str>
 ) -> Result<support_tickets::Model, DbErr> {
 	if !agent.enabled
 		|| ticket.assignment.is_some()
@@ -176,13 +178,14 @@ async fn take(
 		pacing::count_paused(db, reason).await?;
 		return Ok(ticket);
 	}
-	assign_agent(db, ticket, via).await
+	assign_agent(db, ticket, via, wake).await
 }
 
-async fn assign_agent(
+pub(super) async fn assign_agent(
 	db: &impl ConnectionTrait,
 	ticket: support_tickets::Model,
-	via: &str
+	via: &str,
+	wake: Option<&str>
 ) -> Result<support_tickets::Model, DbErr> {
 	let now = Utc::now().fixed_offset();
 	let mut active: support_tickets::ActiveModel = ticket.into();
@@ -191,14 +194,11 @@ async fn assign_agent(
 	active.up_for_grabs_since = Set(None);
 	active.updated_at = Set(now);
 	let ticket = active.update(db).await?;
-	events::write(
-		db,
-		ticket.id,
-		None,
-		"assign",
-		json!({ "to": "agent", "via": via })
-	)
-	.await?;
+	let mut data = json!({ "to": "agent", "via": via });
+	if let Some(wake) = wake {
+		data["wake"] = wake.into();
+	}
+	events::write(db, ticket.id, None, "assign", data).await?;
 	Ok(ticket)
 }
 

@@ -1,6 +1,6 @@
-use std::sync::LazyLock;
+use std::{slice, sync::LazyLock};
 
-use regex::Regex;
+use regex::{Captures, Regex};
 use reqwest::Url;
 use uuid::Uuid;
 
@@ -12,6 +12,7 @@ use crate::api::support::{
 
 const PHRASE_CHARS: usize = 80;
 pub(super) const SELF_HARM: &str = "self_harm";
+pub(super) const HUMAN: &str = "human";
 pub(super) const HUMAN_ONLY: &str = "human_only";
 
 /// Hand-off reasons where someone may be in danger. The agent picks its own reason
@@ -36,13 +37,29 @@ static FIX: LazyLock<Option<Regex>> =
 static MARKDOWN_LINK: LazyLock<Option<Regex>> =
 	LazyLock::new(|| Regex::new(r"\[([^\]\n]*)\]\(\s*<?([^)\s>]+)>?\s*\)").ok());
 static AI_QUESTION: LazyLock<Option<Regex>> = LazyLock::new(|| {
-	const FILL: &str = "(?:[ \\t]+(?:an?|the|real|actual|actually|really|just|ein|eine|einem|einer|echter|echten|una?|uma?|une))*";
-	const WHO: &str = "[ \\t]+(?:(?:ai|ki|ia)[ \\t]+bot|ai|ki|ia|bot|robot|(?:human[ \\t]+)?staff[ \\t]+member|human|person|staff|mensch|menschen|humano|humana|humain|persona|pessoa)";
-	Regex::new(&format!(
-		r"(?i)\b(?:are you|r u|is this|am i (?:talking|speaking|chatting) (?:to|with)|bist du|ist das|spreche ich mit|schreibe ich mit|eres|es-tu|tu es|você é|vc é){FILL}{WHO}(?:[ \t]+typing)?(?:,?[ \t]+(?:or|oder|o|ou){FILL}{WHO})*\b"
-	))
-	.ok()
+	const TALK: &str = "(?:talking|speaking|chatting) (?:to|with)";
+	const FILL: &str = "(?: (?:an?|the|real|actual|actually|really|just|ein|eine|einem|einer|echter|echten|una?|uma?|une))*";
+	const WHO: &str =
+		" (?:(?:ai|ki|ia) bot|ai|ki|ia|bot|robot|(?:human )?staff \
+		 member|human|person|staff|mensch|menschen|humano|humana|humain|persona|pessoa)";
+	let questions = format!(
+		"(?:are|r) (?:you|u)|is this|is (?P<name>[\\w-]+) (?:an?|the)|am i {TALK}|bist \
+		 du|ist das|spreche ich mit|schreibe ich mit|eres|es-tu|tu es|você é|vc é"
+	);
+	let remarks = format!(
+		"you are|you['’]?re|u r|u are|ur|(?:you|u|ur|you['’]?re) (?:(?:are|r) \
+		 )?(?:sound|talk|act|reply|type|write|seem)(?:ing|s)? like|i thought (?:that \
+		 )?(?:i was|i['’]?m|i am) {TALK}|i thought (?:that )?(?:this|it|you|u) \
+		 (?:is|was|were)|(?:at least|glad) (?:i['’]?m|i am) {TALK}"
+	);
+	let pattern = format!(
+		"(?i)\\b(?:{questions}|{remarks}){FILL}{WHO}(?: typing)?(?:,? \
+		 (?:or|oder|o|ou){FILL}{WHO})*\\b"
+	);
+	Regex::new(&pattern.replace(' ', "[ \\t]+")).ok()
 });
+/// Words that make "is there a human" a request and not a question about a name.
+const NOT_NAMES: [&str; 6] = ["there", "it", "anyone", "anybody", "someone", "somebody"];
 const TRAILING: &[char] = &[
 	'.', ',', ';', ':', '!', '?', ')', ']', '}', '\'', '"', '>', '*', '_'
 ];
@@ -105,6 +122,20 @@ const MONEY_GIFTS: &[&str] = &[
 	"for free",
 	"free of charge",
 	"on the house"
+];
+const NOT_URCHIN: &[&str] = &[
+	"lonean",
+	"vexmine",
+	"vexmineplus",
+	"vexmineclient",
+	"polyfrost",
+	"polyplus",
+	"oneclient",
+	"hypixel",
+	"ban",
+	"bans",
+	"banned",
+	"unban"
 ];
 const NEGATIONS: &[&str] = &[
 	"not", "no", "never", "can't", "cannot", "cant", "don't", "dont", "won't", "wont",
@@ -295,6 +326,22 @@ pub(super) fn shared(host: &str, shared_hosts: &[String]) -> bool {
 		.any(|entry| host_matches(host, &entry.trim().to_ascii_lowercase()))
 }
 
+/// `www.x.com` and `x.com` are one site, but `www.com` isn't all of `.com`.
+pub(super) fn site(host: &str) -> &str {
+	host.strip_prefix("www.")
+		.filter(|rest| rest.contains('.'))
+		.unwrap_or(host)
+}
+
+/// An allowed site covers its subdomains, so allowing `google.com` would open
+/// `docs.google.com` too.
+pub(super) fn covers_shared(site: &str, shared_hosts: &[String]) -> bool {
+	shared(site, shared_hosts)
+		|| shared_hosts
+			.iter()
+			.any(|entry| host_matches(&entry.trim().to_ascii_lowercase(), site))
+}
+
 pub(super) fn build_page(target: &Target, public_url: &str) -> Option<Option<Uuid>> {
 	let own = self::target(public_url)?;
 	if target.host != own.host {
@@ -363,17 +410,39 @@ pub(super) fn human_only_category(
 	})
 }
 
-/// "are you a human or a bot" is a question the agent answers, not a request for a
-/// person, so it doesn't count as a human keyword.
+/// "are you a human or a bot" and "you sound like a human" are about the agent,
+/// not requests for a person, so they don't count as a human keyword.
 fn without_ai_question(text: &str) -> String {
 	AI_QUESTION.as_ref().map_or_else(
 		|| text.to_owned(),
-		|question| question.replace_all(text, " . ").into_owned()
+		|question| {
+			question
+				.replace_all(text, |found: &Captures| {
+					let request = found.name("name").is_some_and(|name| {
+						NOT_NAMES
+							.iter()
+							.any(|word| name.as_str().eq_ignore_ascii_case(word))
+					});
+					if request {
+						found[0].to_owned()
+					} else {
+						" . ".to_owned()
+					}
+				})
+				.into_owned()
+		}
 	)
 }
 
 pub(super) fn wants_person(text: &str, agent: &SupportAgentSettings) -> bool {
 	has_phrase(&without_ai_question(text), &agent.human_keywords)
+}
+
+/// Urchin is a third-party tag service, so staff can't handle its appeals.
+fn about_urchin(text: &str) -> bool {
+	let words = phrase_words(text);
+	words.iter().any(|word| word == "urchin")
+		&& !words.iter().any(|word| NOT_URCHIN.contains(&word.as_str()))
 }
 
 pub(super) fn person_reason(
@@ -382,10 +451,13 @@ pub(super) fn person_reason(
 ) -> Option<&'static str> {
 	if has_phrase(text, &agent.self_harm_keywords) {
 		Some(SELF_HARM)
-	} else if has_phrase(text, &agent.human_only_keywords) {
+	} else if agent.human_only_keywords.iter().any(|keyword| {
+		has_phrase(text, slice::from_ref(keyword))
+			&& !(keyword.trim().eq_ignore_ascii_case("appeal") && about_urchin(text))
+	}) {
 		Some(HUMAN_ONLY)
 	} else if wants_person(text, agent) {
-		Some("human")
+		Some(HUMAN)
 	} else {
 		None
 	}
@@ -461,6 +533,7 @@ mod tests {
 		allowed,
 		build_page,
 		capped,
+		covers_shared,
 		has_phrase,
 		likely_cause_line,
 		link_text,
@@ -469,6 +542,7 @@ mod tests {
 		noted,
 		person_reason,
 		shared,
+		site,
 		target,
 		without_link
 	};
@@ -535,6 +609,10 @@ mod tests {
 		);
 		assert!(shared("gist.github.com", &agent.shared_hosts));
 		assert!(!shared("polyfrost.org", &agent.shared_hosts));
+		assert!(covers_shared("google.com", &agent.shared_hosts));
+		assert!(!covers_shared("acer.com", &agent.shared_hosts));
+		assert_eq!(site("www.acer.com"), "acer.com");
+		assert_eq!(site("www.com"), "www.com");
 	}
 
 	#[test]
@@ -600,6 +678,92 @@ mod tests {
 			person_reason("are you a human? i want a refund", &agent),
 			Some("human_only")
 		);
+	}
+
+	#[test]
+	fn a_remark_about_talking_to_a_person_is_not_a_request() {
+		let agent = SupportAgentSettings::default();
+		let mut counted = Vec::new();
+		for text in [
+			"are you a real person?",
+			"are u a human or ai?",
+			"are u a bot or ai or a real human",
+			"is frost a real person or a automated system / ai",
+			"is Robin a human",
+			"wait so are u a human or ai",
+			"you are replying like a real person",
+			"you sound like a human",
+			"i thought i was talking to a human",
+			"at least im talking to a human instead of a bot",
+			"i have a feeling that ur a human controlling this bot"
+		] {
+			if person_reason(text, &agent).is_some() {
+				counted.push(text);
+			}
+		}
+		assert!(counted.is_empty(), "{counted:#?}");
+	}
+
+	#[test]
+	fn an_unclear_mention_of_a_person_is_a_request() {
+		let agent = SupportAgentSettings::default();
+		for text in [
+			"human",
+			"human?",
+			"can i speak to a human",
+			"i want to speak to a human not you",
+			"can i get a human please?",
+			"is there a human",
+			"is there a real person i can talk to",
+			"is it possible to get a human",
+			"is a human going to read this",
+			"is anyone a human here",
+			"are u a human or ai? get me staff",
+			"are you a human? human",
+			"are you a bot or can i get a human",
+			"i thought i was talking to a human, get me one. staff",
+			"i thought i could talk to a human",
+			"i'm not talking to a human",
+			"im not talking to a human and i want to",
+			"why am i not talking to a human",
+			"i'd rather be talking to a human instead of a bot",
+			"i want to be talking to a human",
+			"when will i be talking to a human",
+			"i wish i was talking to a human",
+			"you are not a human",
+			"you're not a real person",
+			"if you are a human please help, if not get staff",
+			"at least im talking to a human instead of a bot, can staff check it",
+			"are you a human operator or can staff help"
+		] {
+			assert_eq!(person_reason(text, &agent), Some("human"), "{text}");
+		}
+		assert_eq!(
+			person_reason("i thought i was talking to a human, refund me", &agent),
+			Some("human_only")
+		);
+	}
+
+	#[test]
+	fn an_urchin_appeal_stays_with_the_agent() {
+		let agent = SupportAgentSettings::default();
+		assert_eq!(
+			person_reason(
+				"it says im a marked cheater on urchin, how can i appeal that",
+				&agent
+			),
+			None
+		);
+		for text in [
+			"how can i appeal that",
+			"appeal my hypixel ban, urchin tagged me",
+			"i got banned from polyfrost, not urchin. how do i appeal",
+			"lonean said urchin, how do i appeal",
+			"appeal my vexmine account, urchin has nothing on me",
+			"urchin appeal, and i want a refund"
+		] {
+			assert_eq!(person_reason(text, &agent), Some("human_only"), "{text}");
+		}
 	}
 
 	const NOTES: &str = "## crash-on-join\nclass: wait, turn: player\n- Likely cause: an \

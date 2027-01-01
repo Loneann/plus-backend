@@ -44,10 +44,12 @@ use crate::{
 		ApiState,
 		support::{
 			SupportError,
+			agent::tracked,
 			contacts,
 			copy,
 			discord,
 			events,
+			fix_wait,
 			github::{CreatedIssue, GitHubError},
 			issue_sync::{self, FILING_WINDOW, GITHUB_ERROR},
 			messages,
@@ -97,7 +99,7 @@ const SERVER_TLDS: &[&str] = &[
 	"dev", "app", "cloud", "space", "store", "tech", "mc", "lol", "wtf", "rip", "zone",
 	"icu", "vip", "fyi", "ch", "se", "fi", "dk", "cz", "sk", "hu", "ro", "lt", "lv",
 	"ee", "nz", "jp", "kr", "cn", "tw", "hk", "sg", "ph", "vn", "mx", "cl", "ua", "su",
-	"kz", "tk", "pw", "ws", "gl"
+	"kz", "tk", "pw", "ws", "gl", "gs"
 ];
 const PACKAGE_ROOTS: &[&str] = &["com", "net", "org", "io", "dev", "me"];
 const PUBLIC_DOMAINS: &[&str] = &[
@@ -135,7 +137,7 @@ pub(in crate::api::support) struct IssueFields {
 	steps: Vec<String>,
 	expected: String,
 	actual: String,
-	versions: String,
+	pub(in crate::api::support) versions: String,
 	#[serde(default)]
 	logs: Option<String>,
 	#[serde(default)]
@@ -257,10 +259,10 @@ pub(super) fn file_doc(op: TransformOperation) -> TransformOperation {
 			 personal data, files it through the GitHub app with the `support` label \
 			 and the repo's own bug label (`bug` when it has none), and links the \
 			 ticket to the new `support_issues` row. Once filed, an unsolved ticket \
-			 without unfinished tracked issues resolves as `bug_filed` and the player \
-			 is told on Discord and in game. One that stays unsolved reopens when only \
-			 an earlier draft held it. `repo` must be on `support.github_repos` or be a \
-			 support project's `github_repo`. `422 personal_data` names the field to \
+			 without unfinished tracked issues goes `on_hold` until the fix ships and \
+			 the player is told on Discord and in game. One with unfinished ones \
+			 reopens when only an earlier draft held it. `repo` must be on \
+			 `support.github_repos` or be a support project's `github_repo`. `422 personal_data` names the field to \
 			 fix. `409 issue_filing` while another filing for the same ticket is still \
 			 running. `503 github_not_configured` while the GitHub app isn't set up. \
 			 When GitHub refuses or is down, the issue is saved as a draft \
@@ -295,7 +297,7 @@ pub(super) async fn file(
 		.await?
 		.ok_or(SupportError::NotFound)?;
 	staff.require(db, &ticket, Need::Manage).await?;
-	let prepared = prepare(&state, &ticket, &repo, fields).await?;
+	let prepared = prepare(&state, &ticket, &repo, fields, Typed::ByStaff).await?;
 
 	let pending = start_filing(db, &staff, ticket.id, NewIssue {
 		project_id: prepared.project_id,
@@ -346,7 +348,8 @@ pub(in crate::api::support) async fn prepare(
 	state: &ApiState,
 	ticket: &support_tickets::Model,
 	repo: &str,
-	fields: IssueFields
+	fields: IssueFields,
+	typed: Typed
 ) -> Result<Prepared, IssueError> {
 	let db = &state.database;
 	if let Some(attachment_id) = fields.log_attachment_id
@@ -358,7 +361,7 @@ pub(in crate::api::support) async fn prepare(
 		.into());
 	}
 	let fields = scrub_fields(fields);
-	check_personal(&fields, &ticket_blocklist(db, ticket).await?)?;
+	check_personal(&fields, &ticket_blocklist(db, ticket).await?, typed)?;
 	let panel = panel_origin(state);
 	let body = render(&fields, Some((ticket.number, ticket.id)), panel.as_deref());
 	let project_id = project_for(db, repo, ticket).await?;
@@ -640,12 +643,14 @@ impl Filer<'_> {
 	}
 }
 
-type Filed = (
+pub(super) type Filed = (
 	support_tickets::Model,
 	Vec<support_messages::Model>,
 	Option<&'static str>
 );
 
+/// Holds the ticket until the fix ships, or marks an already resolved one as
+/// `bug_filed`.
 pub(in crate::api::support) async fn resolve_filed(
 	db: &impl ConnectionTrait,
 	cipher: &MessageCipher,
@@ -664,16 +669,19 @@ pub(in crate::api::support) async fn resolve_filed(
 		Some(staff) => (Some(staff.user.id), "staff"),
 		None => (None, "issue_filed")
 	};
-	let ticket =
-		match tickets::auto_resolve(db, ticket, resolution, None, actor, reason, false)
-			.await?
-		{
-			Ok(resolved) => resolved,
-			Err(kept) => {
-				let kept = issue_sync::end_hold(db, kept, actor).await?;
-				return Ok((kept.ticket, Vec::new(), kept.wake));
-			}
-		};
+	let ticket = match tracked::keep_owed(db, ticket, actor, false).await? {
+		Ok(kept) => {
+			let kept = issue_sync::end_hold(db, kept, actor).await?;
+			return Ok((kept.ticket, Vec::new(), kept.wake));
+		}
+		Err(ticket) => ticket
+	};
+	if ticket.status != SupportTicketStatus::Resolved {
+		let (ticket, line) =
+			fix_wait::wait(db, cipher, contact, ticket, actor, true).await?;
+		return Ok((ticket, line.into_iter().collect(), None));
+	}
+	let ticket = tickets::resolve(db, ticket, resolution, None, actor, reason).await?;
 	let (in_game, on_discord, rating) = match staff {
 		Some(staff) =>
 			solved_lines(resolution, &public_name::shown_name(db, &staff.user).await?),
@@ -944,8 +952,19 @@ fn server_host(text: &str) -> bool {
 	})
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::api::support) enum Typed {
+	/// Staff may name a public server, such as in the steps to reproduce.
+	ByStaff,
+	ByAgent
+}
+
 fn personal(text: &str, blocked: &[String]) -> bool {
-	if redaction::redact(text) != text || server_host(text) {
+	server_host(text) || identifying(text, blocked)
+}
+
+fn identifying(text: &str, blocked: &[String]) -> bool {
+	if redaction::redact(text) != text {
 		return true;
 	}
 	let lower = text.to_lowercase();
@@ -980,7 +999,8 @@ pub(in crate::api::support) fn public_value(
 
 pub(super) fn check_personal(
 	fields: &IssueFields,
-	blocked: &[String]
+	blocked: &[String],
+	typed: Typed
 ) -> Result<(), IssueError> {
 	let checks: [(&'static str, Vec<&str>); 8] = [
 		("title", vec![fields.title.as_str()]),
@@ -996,7 +1016,11 @@ pub(super) fn check_personal(
 		)
 	];
 	for (field, values) in checks {
-		if values.into_iter().any(|value| personal(value, blocked)) {
+		// Pasted log lines can hold any server the player joined.
+		let hosts_allowed = typed == Typed::ByStaff && field != "logs";
+		if values.into_iter().any(|value| {
+			identifying(value, blocked) || (!hosts_allowed && server_host(value))
+		}) {
 			return Err(IssueError::PersonalData { field });
 		}
 	}
@@ -1089,7 +1113,7 @@ pub(super) fn render(
 		{
 			body.push_str(&format!(
 				"[Full redacted \
-				 log]({panel}/support/{ticket_id}?attachment={attachment_id})\n\n"
+				 log]({panel}/#/support/tickets/{ticket_id}?file={attachment_id})\n\n"
 			));
 		}
 	}
@@ -1102,8 +1126,9 @@ pub(super) fn render(
 		body.push_str("### Ticket\n\n");
 		let label = format!("Support ticket #{ZERO_WIDTH}{number}");
 		match panel {
-			Some(panel) =>
-				body.push_str(&format!("[{label}]({panel}/support/{ticket_id})\n")),
+			Some(panel) => body.push_str(&format!(
+				"[{label}]({panel}/#/support/tickets/{ticket_id})\n"
+			)),
 			None => body.push_str(&format!("{label}\n"))
 		}
 	}
@@ -1116,6 +1141,8 @@ mod tests {
 
 	use super::{
 		IssueFields,
+		Typed,
+		check_personal,
 		fence,
 		neutralize,
 		personal,
@@ -1179,12 +1206,19 @@ mod tests {
 		assert_eq!(fence("no ticks"), "```");
 		assert_eq!(fence("a ```` b"), "`````");
 		let body = render(
-			&fields(),
+			&IssueFields {
+				log_attachment_id: Some(Uuid::max()),
+				..fields()
+			},
 			Some((1234, Uuid::nil())),
 			Some("https://panel.example")
 		);
 		assert!(body.contains("````\nline ``` one\n````"));
-		assert!(body.contains("/support/00000000-0000-0000-0000-000000000000)"));
+		let ticket_url = "(https://panel.example/#/support/tickets/00000000-0000-0000-0000-000000000000";
+		assert!(body.contains(&format!("{ticket_url})")));
+		assert!(body.contains(&format!(
+			"{ticket_url}?file=ffffffff-ffff-ffff-ffff-ffffffffffff)"
+		)));
 		assert!(!body.contains("@everyone"));
 		let removed = render(
 			&fields().without_ticket_details(),
@@ -1216,8 +1250,37 @@ mod tests {
 		assert!(!server_host("org.polyfrost.oneconfig.internal"));
 		assert!(server_host("come join mc.example.space"));
 		assert!(server_host("we play on example.mc"));
+		assert!(server_host("log: https://mclo.gs/AbCd123"));
 		assert!(!server_host("net.minecraft.network"));
 		assert!(!server_host("fabric.mod.json and polyplus.mixins.json"));
+	}
+
+	#[test]
+	fn staff_can_name_a_public_server_but_nothing_that_identifies_a_player() {
+		let step = |step: &str| IssueFields {
+			steps: vec![step.to_owned()],
+			..fields()
+		};
+		let blocked = ["steve123".to_owned()];
+		let host = step("Join `play.wintersmp.fun` on 1.21.11 with Keyframe enabled.");
+		assert!(check_personal(&host, &blocked, Typed::ByStaff).is_ok());
+		assert!(check_personal(&host, &blocked, Typed::ByAgent).is_err());
+		for refused in [
+			"Join 84.21.190.17 on 1.21.11",
+			"Mail someone@example.com",
+			"Join steve123.example.fun",
+			"Ask Steve123"
+		] {
+			assert!(
+				check_personal(&step(refused), &blocked, Typed::ByStaff).is_err(),
+				"{refused}"
+			);
+		}
+		let pasted = IssueFields {
+			logs: Some("Lost connection to play.wintersmp.fun".to_owned()),
+			..fields()
+		};
+		assert!(check_personal(&pasted, &blocked, Typed::ByStaff).is_err());
 	}
 
 	#[test]

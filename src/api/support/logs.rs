@@ -34,6 +34,7 @@ use crate::api::{
 	support::{
 		SupportError,
 		SupportResult,
+		attachments::is_binary,
 		crashes,
 		discord,
 		projects::crash_mod,
@@ -781,6 +782,7 @@ pub(in crate::api) async fn read(
 					continue;
 				};
 				match discord_bytes(state, owner, row.clone()).await {
+					Ok(bytes) if is_binary(&bytes) => mark_parsed(state, row.id).await,
 					Ok(bytes) => {
 						let text =
 							redaction::redact_file(rules::log_text(&bytes)).await?;
@@ -874,6 +876,7 @@ pub(in crate::api) async fn peek(
 				match discord::download(state.support_runtime.discord_fetch(), &url, cap)
 					.await
 				{
+					Ok(bytes) if is_binary(&bytes) => {}
 					Ok(bytes) => peeked
 						.texts
 						.push(redaction::redact_file(rules::log_text(&bytes)).await?),

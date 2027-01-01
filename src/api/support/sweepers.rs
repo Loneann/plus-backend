@@ -5,6 +5,7 @@ use entities::{
 	github_webhook_deliveries,
 	prelude::*,
 	sea_orm_active_enums::{
+		SupportAssignment,
 		SupportAuthorKind,
 		SupportChoiceOutcome,
 		SupportDeliveryStatus,
@@ -56,10 +57,14 @@ use crate::{
 				approvals,
 				audit,
 				canary,
+				filing,
+				friction,
 				org_usage,
 				pacing,
-				quality,
+				recovery,
 				regression,
+				tracked,
+				triage::{Triage, attachment_counts, triage},
 				turns,
 				watchdog
 			},
@@ -68,6 +73,8 @@ use crate::{
 			contacts,
 			copy,
 			discord,
+			events,
+			fix_wait,
 			guardrails::{self, Problem},
 			intake::Context,
 			limits::AltFacts,
@@ -147,8 +154,8 @@ pub(in crate::api) fn spawn_support_sweepers(state: ApiState) {
 	);
 	turns::spawn_self_harm_worker(state.clone());
 	audit::spawn_audit(state.clone());
+	friction::spawn_friction_watch(state.clone());
 	org_usage::spawn_usage_pull(state.clone());
-	quality::spawn_quality_check(state.clone());
 	canary::spawn_canary_check(state.clone());
 	let clocks = state.clone();
 	tokio::spawn(async move {
@@ -186,7 +193,9 @@ async fn run_clocks(state: &ApiState) -> bool {
 	enqueued |= logged("solved ticket closes", sweep_closes(state).await);
 	enqueued |= logged("claim releases", ownership::sweep(state).await);
 	enqueued |= logged("agent pauses", pause::sweep(state).await);
+	logged("agent recovery", recovery::sweep(state).await.map(|()| false));
 	enqueued |= logged("agent watchdog", watchdog::sweep(state, *BOOTED).await);
+	logged("bug filing", filing::sweep(state).await.map(|()| false));
 	enqueued |= logged("link approvals", approvals::expire(state).await);
 	logged("agent pacing", pacing::refresh(state).await.map(|()| false));
 	enqueued
@@ -368,6 +377,134 @@ fn cause_line(
 	}
 }
 
+/// Whether the player wrote after the last answer they can see. A thank-you
+/// needs no answer.
+async fn unanswered(
+	db: &impl ConnectionTrait,
+	cipher: &MessageCipher,
+	ticket_id: Uuid
+) -> SupportResult<bool> {
+	let visible = || {
+		SupportMessages::find()
+			.filter(support_messages::Column::TicketId.eq(ticket_id))
+			.filter(support_messages::Column::DeletedAt.is_null())
+			.filter(support_messages::Column::AwaitingChoice.eq(false))
+			.filter(messages::player_visible())
+	};
+	let answered = visible()
+		.filter(support_messages::Column::AuthorKind.is_in([
+			SupportAuthorKind::Staff,
+			SupportAuthorKind::Agent,
+			SupportAuthorKind::Auto
+		]))
+		.order_by_desc(support_messages::Column::CreatedAt)
+		.one(db)
+		.await?;
+	let since = visible()
+		.filter(support_messages::Column::AuthorKind.eq(SupportAuthorKind::Contact))
+		.apply_if(answered, |rows, answer| {
+			rows.filter(support_messages::Column::CreatedAt.gt(answer.created_at))
+		})
+		.all(db)
+		.await?;
+	let files = attachment_counts(db, since.iter().map(|row| row.id).collect()).await?;
+	Ok(since.iter().any(|row| {
+		let files = files.get(&row.id).copied().unwrap_or_default();
+		cipher.decrypt(&row.content).map_or(true, |text| {
+			triage(&text, files) != Triage::Ack
+				&& !messages::is_acknowledgement(&text, files)
+		})
+	}))
+}
+
+async fn reopen_unanswered(
+	db: &impl ConnectionTrait,
+	cipher: &MessageCipher,
+	ticket: support_tickets::Model
+) -> Result<Swept, DbErr> {
+	let from = ticket.status;
+	let mut active: support_tickets::ActiveModel = ticket.into();
+	active.status = Set(SupportTicketStatus::Open);
+	active.updated_at = Set(Utc::now().fixed_offset());
+	active.pending_since = Set(None);
+	active.reminded_at = Set(None);
+	let ticket = active.update(db).await?;
+	events::write(
+		db,
+		ticket.id,
+		None,
+		"status",
+		json!({ "from": from, "to": SupportTicketStatus::Open, "reason": "unanswered" })
+	)
+	.await?;
+	// A new turn would throw away a reply that waits for approval.
+	let lines = if ticket.assignment == Some(SupportAssignment::Agent)
+		&& !tracked::reply_waits(db, ticket.id).await?
+	{
+		vec![fix_wait::note(db, cipher, &ticket, copy::PLAYER_UNANSWERED).await?]
+	} else {
+		Vec::new()
+	};
+	Ok(Swept {
+		ticket,
+		lines,
+		queued: false,
+		wake: None
+	})
+}
+
+/// Holds a quiet ticket whose bug isn't fixed yet instead of closing it. Gives
+/// the ticket back when it has no such bug.
+async fn hold_for_fix(
+	db: &impl ConnectionTrait,
+	cipher: &MessageCipher,
+	contact: &support_contacts::Model,
+	ticket: support_tickets::Model
+) -> Result<Result<Swept, support_tickets::Model>, DbErr> {
+	let Some(filed) = fix_wait::awaited(db, ticket.id, None).await? else {
+		return Ok(Err(ticket));
+	};
+	let ticket = match tracked::keep_owed(db, ticket, None, true).await? {
+		Ok(kept) =>
+			return Ok(Ok(Swept {
+				ticket: kept.ticket,
+				lines: Vec::new(),
+				queued: false,
+				wake: kept.wake
+			})),
+		Err(ticket) => ticket
+	};
+	let (ticket, line) = fix_wait::wait(db, cipher, contact, ticket, None, filed).await?;
+	Ok(Ok(Swept {
+		ticket,
+		queued: line.is_some(),
+		lines: line.into_iter().collect(),
+		wake: None
+	}))
+}
+
+/// Moves a `pending` ticket whose bug isn't fixed yet to where it belongs: open
+/// when the player wrote last, otherwise on hold. Gives back every other
+/// ticket.
+async fn waits_on_us(
+	db: &impl ConnectionTrait,
+	cipher: &MessageCipher,
+	contact: &support_contacts::Model,
+	ticket: support_tickets::Model
+) -> SupportResult<Result<Swept, support_tickets::Model>> {
+	if fix_wait::awaited(db, ticket.id, None).await?.is_none() {
+		return Ok(Err(ticket));
+	}
+	if unanswered(db, cipher, ticket.id).await? {
+		return Ok(Ok(reopen_unanswered(db, cipher, ticket).await?));
+	}
+	// An unfinished tracked issue means the player was asked for something.
+	if !tracked::unfinished(db, ticket.id).await?.not_done.is_empty() {
+		return Ok(Err(ticket));
+	}
+	Ok(hold_for_fix(db, cipher, contact, ticket).await?)
+}
+
 async fn resolve_no_reply(
 	db: &impl ConnectionTrait,
 	state: &ApiState,
@@ -378,6 +515,10 @@ async fn resolve_no_reply(
 	cause: CauseLine
 ) -> SupportResult<Swept> {
 	let cipher = state.support_runtime.cipher()?;
+	let ticket = match hold_for_fix(db, cipher, &who.contact, ticket).await? {
+		Ok(held) => return Ok(held),
+		Err(ticket) => ticket
+	};
 	let resolution = SupportResolution::NoReply;
 	let resolved =
 		match tickets::auto_resolve(db, ticket, resolution, None, None, reason, true)
@@ -627,6 +768,13 @@ async fn pending_one(state: &ApiState, id: Uuid) -> SupportResult<bool> {
 		};
 		return Ok(swept.announce(state, &who).await);
 	}
+	let ticket = match waits_on_us(&txn, cipher, &who.contact, ticket).await? {
+		Ok(swept) => {
+			txn.commit().await?;
+			return Ok(swept.announce(state, &who).await);
+		}
+		Err(ticket) => ticket
+	};
 	let swept = match step {
 		PendingStep::Remind => {
 			let mut active: support_tickets::ActiveModel = ticket.into();
@@ -1220,9 +1368,11 @@ async fn prune_rows(state: &ApiState) -> SupportResult<bool> {
 #[cfg(test)]
 mod tests {
 	use chrono::{DateTime, TimeDelta, Utc};
+	use entities::sea_orm_active_enums::{SupportAuthorKind, SupportTicketStatus};
 
-	use super::{PendingStep, SolveStep, before, pending_step, solve_step};
+	use super::{PendingStep, SolveStep, before, pending_step, solve_step, waits_on_us};
 	use crate::api::support::{
+		fix_wait::tests::Scratch,
 		settings::SupportClockSettings,
 		solve_check::{By, Check, Choice}
 	};
@@ -1240,6 +1390,48 @@ mod tests {
 		};
 		for step in [SolveStep::NoTurn, SolveStep::Timeout, SolveStep::HardLimit] {
 			assert_ne!(step.ending(&check).1, By::Player);
+		}
+	}
+
+	#[tokio::test]
+	async fn a_quiet_ticket_with_an_unfixed_bug_is_never_closed() {
+		let Some(scratch) = Scratch::open().await else {
+			return;
+		};
+		let open = Some(SupportTicketStatus::Open);
+		let on_hold = Some(SupportTicketStatus::OnHold);
+		for (issue, last, moved, noted) in [
+			(None, None, None, 0),
+			(None, Some("it still crashes when I join"), None, 0),
+			(Some("open"), None, on_hold, 1),
+			(Some("open"), Some("ok thanks"), on_hold, 1),
+			(Some("open"), Some("it still crashes when I join"), open, 1),
+			(Some("draft"), None, on_hold, 0),
+			(Some("closed_completed"), None, None, 0)
+		] {
+			let ticket = scratch.ticket("'agent'").await;
+			let contact = scratch.contact(&ticket).await;
+			if let Some(state) = issue {
+				scratch.issue(&ticket, state).await;
+			}
+			scratch
+				.says(&ticket, SupportAuthorKind::Contact, "my game crashes")
+				.await;
+			scratch
+				.says(&ticket, SupportAuthorKind::Agent, "Try this")
+				.await;
+			if let Some(last) = last {
+				scratch
+					.says(&ticket, SupportAuthorKind::Contact, last)
+					.await;
+			}
+			let swept = waits_on_us(&scratch.db, &scratch.cipher, &contact, ticket)
+				.await
+				.expect("test step")
+				.ok();
+			let lines = swept.as_ref().map_or(0, |swept| swept.lines.len());
+			let status = swept.map(|swept| swept.ticket.status);
+			assert_eq!((status, lines), (moved, noted), "{issue:?} {last:?}");
 		}
 	}
 

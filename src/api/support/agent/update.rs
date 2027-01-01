@@ -62,18 +62,25 @@ use crate::{
 			copy,
 			discord,
 			events,
+			fix_wait,
+			guardrails::{self, Problem},
 			held::LINK_APPROVAL,
 			incidents,
+			language,
 			macros::MacroActions,
 			messages,
 			persona,
 			player::{announce_messages, announce_ticket},
+			redaction,
 			releases,
 			reviews,
 			rules,
+			settings::{AgentMode, SupportAgentSettings},
 			snooze::{self, SnoozeRelease},
 			staff::tickets::{
+				SUBJECT_EVENT,
 				clean_language,
+				clean_subject,
 				clean_tags,
 				detail_for,
 				has_filed_issue,
@@ -86,13 +93,15 @@ use crate::{
 };
 
 pub(super) const ACTION: &str = "update";
-const WORKAROUND: &str = "workaround";
+pub(in crate::api::support) const WORKAROUND: &str = "workaround";
 const MAX_NOTE_LINES: usize = 40;
 const BY_AGENT: &str = "agent";
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Fields {
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	subject: Option<String>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	category: Option<String>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
@@ -119,7 +128,8 @@ pub(super) struct Fields {
 
 impl Fields {
 	fn notes_only(&self) -> bool {
-		self.category.is_none()
+		self.subject.is_none()
+			&& self.category.is_none()
 			&& self.project_ids.is_none()
 			&& self.tags.is_none()
 			&& self.language.is_none()
@@ -132,7 +142,8 @@ impl Fields {
 	}
 
 	fn finishes_check(&self) -> bool {
-		self.category.is_none()
+		self.subject.is_none()
+			&& self.category.is_none()
 			&& self.project_ids.is_none()
 			&& self.tags.is_none()
 			&& self.language.is_none()
@@ -175,35 +186,44 @@ pub(super) fn put_doc(op: TransformOperation) -> TransformOperation {
 	op.id("updateSupportAgentTicket")
 		.summary("Change the ticket's fields as the agent")
 		.description(
-			"`priority` can only be raised. `status` is `pending`, `on_hold` or \
-			 `resolved`; `on_hold` needs `snoozed_until` or `snooze_release`, every \
-			 unfinished tracked issue waiting on a release, or puts back a ticket the \
-			 Solved check took off hold. With tracked issues (`support_agent_issues`), \
-			 `resolved` needs every one `done`, and `on_hold` and `pending` need none \
-			 `open` (`422 issues_open` names them). `pending` is also refused while \
-			 every unfinished one waits on a release (`422 issues_waiting_release`: use \
-			 `on_hold`). Tracked issues never set either one themselves. `resolved` \
-			 needs a `resolution`: `fixed`, `answered`, `user_error`, `third_party_mod` \
-			 (with `resolution_detail`), `player_setup`, `self_resolved`, `bug_filed` \
-			 (with a filed linked issue), and `not_support`, `unsupported` or \
-			 `wont_fix` only after a reply that used a macro setting them (or \
-			 `wont_fix` when a linked issue closed as not planned). A ticket tagged \
-			 `workaround` resolves only as `bug_filed` (`422 workaround`). \
-			 `self_resolved` needs a player message this turn covers (`422 \
-			 not_confirmed`). `agent_notes` is at most 40 lines. While gathering info \
-			 only `agent_notes` is allowed (`409 gathering_only`). On a ticket a person \
-			 owns, a Solved check may only resolve it or put it back on hold, with \
-			 `agent_notes` (`409 not_agent_owned` otherwise). In shadow and draft modes \
-			 the other fields wait with the turn's draft, and `409 reply_first` until \
-			 the turn has one. An update that gives an uncategorised ticket its \
-			 category doesn't wait, unless it also changes the status or a snooze. In \
-			 `send` mode, when the turn's reply is held for link approval, the other \
-			 fields wait with it and apply once it goes out (`waiting: link_approval`); \
-			 they're dropped with it if it never does, and if one stops passing these \
-			 checks before then, only that change is dropped. Once the turn's reply is \
-			 dropped or discarded, the turn can only change `agent_notes` (`409 \
-			 reply_discarded`). `409 turn_stale` when the turn no longer holds the \
-			 ticket."
+			"`subject` is the ticket's title: one line of 1 to 100 characters. The \
+			 player sees it, so it can't hold links, mentions or requests for secrets. \
+			 It's ignored once staff have renamed the ticket. `priority` can only be \
+			 raised. `status` is `pending`, `on_hold` or `resolved`; `on_hold` needs \
+			 `snoozed_until` or `snooze_release`, every unfinished tracked issue \
+			 waiting on a release, a linked bug that isn't fixed yet, or puts back a \
+			 ticket the Solved check took off hold. With tracked issues \
+			 (`support_agent_issues`), `resolved` needs every \
+			 one `done`, and `on_hold` and `pending` need none `open` (`422 \
+			 issues_open` names them). `pending` is also refused while every unfinished \
+			 one waits on a release (`422 issues_waiting_release`: use `on_hold`). \
+			 Tracked issues never set either one themselves. `resolved` needs a \
+			 `resolution`: `fixed`, `answered`, `user_error`, `third_party_mod` (with \
+			 `resolution_detail`), `player_setup`, `self_resolved`, `bug_filed` (with a \
+			 filed linked issue; while its fix isn't out this puts the ticket \
+			 `on_hold` until it ships instead of resolving it), and `not_support`, \
+			 `unsupported` or `wont_fix` only \
+			 after a reply that used a macro setting them (or `wont_fix` when a linked \
+			 issue closed as not planned). A ticket tagged `workaround` resolves only \
+			 as `bug_filed` (`422 workaround`). `self_resolved` needs a player message \
+			 this turn covers (`422 not_confirmed`). `answered`, `user_error`, \
+			 `third_party_mod` and `player_setup` leave the ticket `pending` with the \
+			 resolution suggested until the player says it's solved, unless a macro \
+			 reply set them. `agent_notes` is at most 40 lines. \
+			 While gathering info only `agent_notes` is allowed (`409 gathering_only`). \
+			 On a ticket a person owns, a Solved check may only resolve it or put it \
+			 back on hold, with `agent_notes` (`409 not_agent_owned` otherwise). In \
+			 shadow and draft modes the other fields wait with the turn's draft, and \
+			 `409 reply_first` until the turn has one. An update that gives an \
+			 uncategorised ticket its category doesn't wait, unless it also changes the \
+			 status or a snooze, and can't set `subject` too in those modes (`409 \
+			 reply_first`). In `send` mode, when the turn's reply is held for link \
+			 approval, the other fields wait with it and apply once it goes out \
+			 (`waiting: link_approval`); they're dropped with it if it never does, and \
+			 if one stops passing these checks before then, only that change is \
+			 dropped. Once the turn's reply is dropped or discarded, the turn can only \
+			 change `agent_notes` (`409 reply_discarded`). `409 turn_stale` when the \
+			 turn no longer holds the ticket."
 		)
 		.tag("support-agent")
 }
@@ -221,6 +241,17 @@ fn agent_resolution(resolution: SupportResolution) -> bool {
 			| SupportResolution::NotSupport
 			| SupportResolution::Unsupported
 			| SupportResolution::WontFix
+	)
+}
+
+/// Resolutions that rest on advice only the player can say worked.
+fn needs_confirming(resolution: SupportResolution) -> bool {
+	matches!(
+		resolution,
+		SupportResolution::Answered
+			| SupportResolution::UserError
+			| SupportResolution::ThirdPartyMod
+			| SupportResolution::PlayerSetup
 	)
 }
 
@@ -242,7 +273,55 @@ pub(super) fn check_issue_resolution(resolution: SupportResolution) -> SupportRe
 
 fn note_lines(notes: &str) -> usize { notes.lines().count() }
 
+/// The player sees the title, so it passes the same checks as other agent text.
+pub(in crate::api::support) fn agent_subject(
+	raw: &str,
+	agent: &SupportAgentSettings
+) -> SupportResult<String> {
+	let subject = clean_subject(&redaction::redact(raw))?;
+	match guardrails::check_agent_text(&subject, agent) {
+		Ok(()) | Err(Problem::Money) => {}
+		Err(problem) =>
+			return Err(SupportError::unprocessable(
+				problem.code(),
+				"subject can't hold mentions, invites or requests for secrets"
+			)),
+	}
+	if guardrails::links(&subject).is_none_or(|links| !links.is_empty()) {
+		return Err(SupportError::unprocessable(
+			"link",
+			"subject can't hold a link"
+		));
+	}
+	Ok(subject)
+}
+
+/// Whether the update only sorts an uncategorised ticket. Only a set category
+/// says which mode the ticket is in, so it can't wait for a draft written under
+/// another one. A title would go live with it.
+fn sorts(
+	category: Option<&str>,
+	fields: &Fields,
+	mode: AgentMode
+) -> SupportResult<bool> {
+	let sorts = category.is_none()
+		&& fields.category.is_some()
+		&& fields.status.is_none()
+		&& fields.resolution.is_none()
+		&& !fields.snoozing();
+	if sorts && fields.subject.is_some() && drafts::draft_mode(mode) {
+		return Err(SupportError::conflict(
+			"reply_first",
+			"Set the category on its own first. The subject waits for the turn's draft"
+		));
+	}
+	Ok(sorts)
+}
+
 fn check(settings: &Settings, fields: &mut Fields) -> SupportResult<()> {
+	if let Some(subject) = fields.subject.take() {
+		fields.subject = Some(agent_subject(&subject, &settings.support_agent)?);
+	}
 	if let Some(category) = &fields.category
 		&& !settings.support.categories.contains(category)
 	{
@@ -358,6 +437,17 @@ async fn macro_allows(
 	Ok(actions.resolution == Some(resolution))
 }
 
+async fn unconfirmed(
+	db: &impl ConnectionTrait,
+	ticket: &support_tickets::Model,
+	resolution: SupportResolution
+) -> SupportResult<bool> {
+	Ok(needs_confirming(resolution)
+		&& ticket.solve_check.is_none()
+		&& ticket.says_solved_at.is_none()
+		&& !macro_allows(db, ticket.id, resolution).await?)
+}
+
 async fn player_wrote(db: &impl ConnectionTrait, ticket_id: Uuid) -> SupportResult<bool> {
 	let mut select = SupportMessages::find()
 		.filter(support_messages::Column::TicketId.eq(ticket_id))
@@ -449,6 +539,15 @@ fn tracked_gate(
 	Ok(())
 }
 
+async fn waits_for_fix(
+	db: &impl ConnectionTrait,
+	ticket: &support_tickets::Model,
+	tracked: &tracked::Open
+) -> SupportResult<bool> {
+	Ok(tracked.not_done.is_empty()
+		&& fix_wait::awaited(db, ticket.id, None).await?.is_some())
+}
+
 async fn check_against(
 	db: &impl ConnectionTrait,
 	ticket: &support_tickets::Model,
@@ -489,11 +588,13 @@ async fn check_against(
 	if moving == Some(SupportTicketStatus::OnHold)
 		&& !fields.snoozing()
 		&& !tracked.release_only
+		&& !waits_for_fix(db, ticket, &tracked).await?
 		&& !solve_check_took_off_hold(db, ticket).await?
 	{
 		return Err(SupportError::invalid(
 			"on_hold needs a snooze, unfinished tracked issues that all wait on a \
-			 release, or a ticket the Solved check took off hold"
+			 release, a linked bug that isn't fixed yet with every tracked issue done, \
+			 or a ticket the Solved check took off hold"
 		));
 	}
 	let workaround = fields
@@ -589,6 +690,19 @@ async fn move_status(
 	Ok(moved)
 }
 
+async fn staff_renamed(
+	db: &impl ConnectionTrait,
+	ticket_id: Uuid
+) -> SupportResult<bool> {
+	let renames = SupportEvents::find()
+		.filter(support_events::Column::TicketId.eq(ticket_id))
+		.filter(support_events::Column::Kind.eq(SUBJECT_EVENT))
+		.filter(support_events::Column::ActorUserId.is_not_null())
+		.count(db)
+		.await?;
+	Ok(renames > 0)
+}
+
 pub(super) async fn apply(
 	db: &impl ConnectionTrait,
 	cipher: &MessageCipher,
@@ -616,6 +730,16 @@ pub(super) async fn apply(
 		(kind, data)
 	};
 	let mut pending_events = Vec::new();
+	if let Some(subject) = fields
+		.subject
+		.clone()
+		.filter(|subject| *subject != ticket.subject)
+		&& !staff_renamed(db, ticket.id).await?
+	{
+		pending_events.push(write(SUBJECT_EVENT, json!(ticket.subject), json!(subject)));
+		active.subject = Set(subject);
+		changed = true;
+	}
 	if let Some(category) = fields
 		.category
 		.clone()
@@ -647,6 +771,12 @@ pub(super) async fn apply(
 		pending_events.push(write("language", json!(ticket.language), json!(language)));
 		active.language = Set(Some(language));
 		changed = true;
+	} else if let Some(language) = &fields.language
+		&& !language::is_chosen(db, ticket.id).await?
+	{
+		// Agreeing with a guess still makes it a choice, so the player's Discord
+		// language can't replace it.
+		pending_events.push(write("language", json!(ticket.language), json!(language)));
 	}
 	if let Some(priority) = fields
 		.priority
@@ -724,21 +854,47 @@ pub(super) async fn apply(
 		fields.status
 	};
 	let mut lines = Vec::new();
+	let bug_stays_open = ticket.status != SupportTicketStatus::Resolved
+		&& match target {
+			Some(SupportTicketStatus::Resolved) =>
+				fields.resolution == Some(SupportResolution::BugFiled),
+			Some(SupportTicketStatus::OnHold) => !fields.snoozing(),
+			_ => false
+		};
+	if bug_stays_open
+		&& tracked::unfinished(db, ticket.id).await?.not_done.is_empty()
+		&& let Some(filed) = fix_wait::awaited(db, ticket.id, None).await?
+	{
+		let contact = contacts::by_id(db, ticket.contact_id)
+			.await?
+			.ok_or(SupportError::NotFound)?;
+		let (ticket, line) =
+			fix_wait::wait(db, cipher, &contact, ticket, None, filed).await?;
+		reviews::sample_resolved(db, &settings.support_agent, &ticket).await?;
+		return Ok(Applied {
+			ticket,
+			lines: line.into_iter().collect(),
+			alert: None
+		});
+	}
 	match target {
 		Some(SupportTicketStatus::Resolved) => {
 			let resolution = fields.resolution.ok_or_else(|| {
 				SupportError::invalid("resolution is required to resolve a ticket")
 			})?;
-			if ticket.status != SupportTicketStatus::Resolved {
-				ticket = tickets::resolve(
-					db,
-					ticket,
-					resolution,
-					detail_for(resolution, fields.resolution_detail.clone()),
-					None,
-					BY_AGENT
-				)
-				.await?;
+			let detail = detail_for(resolution, fields.resolution_detail.clone());
+			if ticket.status != SupportTicketStatus::Resolved
+				&& unconfirmed(db, &ticket, resolution).await?
+			{
+				let mut active: support_tickets::ActiveModel = ticket.into();
+				active.suggested_resolution = Set(Some(resolution));
+				active.resolution_detail = Set(detail);
+				let suggested = active.update(db).await?;
+				ticket = move_status(db, suggested, SupportTicketStatus::Pending).await?;
+				reviews::sample_resolved(db, &settings.support_agent, &ticket).await?;
+			} else if ticket.status != SupportTicketStatus::Resolved {
+				ticket = tickets::resolve(db, ticket, resolution, detail, None, BY_AGENT)
+					.await?;
 				reviews::sample_resolved(db, &settings.support_agent, &ticket).await?;
 				let contact = contacts::by_id(db, ticket.contact_id)
 					.await?
@@ -809,7 +965,8 @@ async fn still_valid(
 	ticket: &support_tickets::Model,
 	fields: &Fields
 ) -> Fields {
-	let groups: [fn(&mut Fields, &Fields); 7] = [
+	let groups: [fn(&mut Fields, &Fields); 8] = [
+		|to, from| to.subject = from.subject.clone(),
 		|to, from| to.category = from.category.clone(),
 		|to, from| to.project_ids = from.project_ids.clone(),
 		|to, from| to.tags = from.tags.clone(),
@@ -998,9 +1155,7 @@ pub(super) async fn put(
 	let projects_before = ticket.project_ids.clone();
 	let mut drafted = false;
 	let mut waiting = None;
-	// Only a set category says which mode the ticket is in, so it can't wait for a
-	// draft written under another one.
-	let sorts = ticket.category.is_none() && fields.category.is_some() && !moves;
+	let sorts = sorts(ticket.category.as_deref(), &fields, mode)?;
 	let applied = if fields.notes_only() || sorts {
 		apply(&txn, cipher, &settings, ticket, fields, Some(caller.run_id)).await?
 	} else {
@@ -1097,16 +1252,21 @@ mod tests {
 			SupportResolution,
 			SupportTicketStatus
 		},
+		support_events,
 		support_messages,
-		support_tickets
+		support_tickets,
+		user
 	};
 	use migrations::{Migrator, MigratorTrait};
 	use sea_orm::{
 		ActiveModelTrait,
+		ColumnTrait,
 		ConnectionTrait,
 		Database,
 		DatabaseConnection,
 		EntityTrait,
+		PaginatorTrait,
+		QueryFilter,
 		Set
 	};
 	use serde_json::{Value, json};
@@ -1117,10 +1277,12 @@ mod tests {
 		ACTION,
 		Fields,
 		WORKAROUND,
+		agent_subject,
 		apply,
 		apply_queued,
 		macro_allows,
 		macro_resolve,
+		sorts,
 		tracked_gate,
 		wait_with
 	};
@@ -1130,8 +1292,11 @@ mod tests {
 			support::{
 				SupportError,
 				agent::tracked::{self, Actor, Open},
+				events,
 				macros::MacroActions,
-				messages::{self, NewMessage}
+				messages::{self, NewMessage},
+				settings::AgentMode,
+				staff::tickets::SUBJECT_EVENT
 			}
 		},
 		utils::encryption::MessageCipher
@@ -1308,6 +1473,113 @@ mod tests {
 		);
 	}
 
+	#[test]
+	fn a_subject_is_checked_like_other_agent_text() {
+		let agent = Settings::default().support_agent;
+		let clean = |raw: &str| agent_subject(raw, &agent);
+		assert_eq!(
+			clean(" Can't join 203.0.113.7 on 1.8.9 ").expect("clean"),
+			"Can't join <ip> on 1.8.9"
+		);
+		for raw in [
+			"Crash, see https://example.com/x",
+			"Crash, see example.com",
+			"Ping @everyone",
+			"Join discord.gg/abc"
+		] {
+			assert!(clean(raw).is_err(), "{raw}");
+		}
+	}
+
+	#[test]
+	fn a_subject_never_goes_live_with_the_category_in_draft_mode() {
+		let fields = Fields {
+			category: Some("crash".to_owned()),
+			..Fields::default()
+		};
+		let named = Fields {
+			subject: Some("Crash on launch".to_owned()),
+			..fields.clone()
+		};
+		assert!(sorts(None, &fields, AgentMode::Draft).expect("sorts"));
+		assert!(sorts(None, &named, AgentMode::Send).expect("sorts"));
+		assert!(sorts(None, &named, AgentMode::Draft).is_err());
+		assert!(!sorts(Some("bug"), &named, AgentMode::Draft).expect("waits"));
+	}
+
+	#[tokio::test]
+	async fn agreeing_with_the_guessed_language_makes_it_a_choice_once() {
+		let Some(db) = scratch().await else {
+			return;
+		};
+		let (cipher, settings) = (cipher(), Settings::default());
+		let mut ticket = new_ticket(&db, AGENT).await;
+		ticket.language = Some("en".to_owned());
+		let id = ticket.id;
+		for _ in 0..3 {
+			let fields = Fields {
+				language: Some("en".to_owned()),
+				..Fields::default()
+			};
+			ticket = apply(&db, &cipher, &settings, ticket, fields, None)
+				.await
+				.expect("test step")
+				.ticket;
+		}
+		let events = SupportEvents::find()
+			.filter(support_events::Column::TicketId.eq(id))
+			.filter(support_events::Column::Kind.eq("language"))
+			.count(&db)
+			.await
+			.expect("test step");
+		assert_eq!(events, 1);
+	}
+
+	#[tokio::test]
+	async fn the_agent_names_a_ticket_until_staff_rename_it() {
+		let Some(db) = scratch().await else {
+			return;
+		};
+		let (cipher, settings) = (cipher(), Settings::default());
+		let ticket = new_ticket(&db, AGENT).await;
+		let rename = |ticket, subject: &str| {
+			let fields = Fields {
+				subject: Some(subject.to_owned()),
+				..Fields::default()
+			};
+			apply(&db, &cipher, &settings, ticket, fields, None)
+		};
+		let named = rename(ticket, " Crash on launch ")
+			.await
+			.expect("test step");
+		assert_eq!(named.ticket.subject, "Crash on launch");
+		let renamed = rename(named.ticket, "Sodium crash")
+			.await
+			.expect("test step");
+		assert_eq!(renamed.ticket.subject, "Sodium crash");
+		let staff = User::insert(user::ActiveModel {
+			minecraft_uuid: Set(Uuid::new_v4()),
+			..Default::default()
+		})
+		.exec(&db)
+		.await
+		.expect("test step")
+		.last_insert_id;
+		events::write(
+			&db,
+			renamed.ticket.id,
+			Some(staff),
+			SUBJECT_EVENT,
+			json!({ "from": "Sodium crash", "to": "By hand" })
+		)
+		.await
+		.expect("test step");
+		let kept = rename(renamed.ticket, "Something else")
+			.await
+			.expect("test step");
+		assert_eq!(kept.ticket.subject, "Sodium crash");
+	}
+
 	#[tokio::test]
 	async fn macro_resolve_takes_only_a_resolving_macro_on_an_agent_ticket() {
 		let Some(db) = scratch().await else {
@@ -1351,6 +1623,15 @@ mod tests {
 			.await
 			.expect("test step");
 		let held = held_reply(&db, &cipher, &ticket).await;
+		let found = Uuid::new_v4();
+		db.execute_unprepared(&format!(
+			"INSERT INTO support_macros (id, name, body, actions) VALUES ('{found}', \
+			 '{found}', 'b', '{{\"resolution\":\"answered\"}}'); UPDATE \
+			 support_messages SET macro_id = '{found}' WHERE id = {}",
+			held.id
+		))
+		.await
+		.expect("test step");
 		let waited = wait_with(
 			&db,
 			&cipher,
@@ -1385,7 +1666,70 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn a_filed_bug_resolves_once_every_tracked_issue_is_done() {
+	async fn advice_waits_for_the_player_before_the_ticket_closes() {
+		let Some(db) = scratch().await else {
+			return;
+		};
+		let settings = Settings::default();
+		let cipher = cipher();
+		let resolve = |ticket, resolution| {
+			let fields = Fields {
+				status: Some(SupportTicketStatus::Resolved),
+				resolution: Some(resolution),
+				resolution_detail: (resolution == SupportResolution::ThirdPartyMod)
+					.then(|| "Some Mod".to_owned()),
+				..Fields::default()
+			};
+			apply(&db, &cipher, &settings, ticket, fields, None)
+		};
+		for resolution in [
+			SupportResolution::Answered,
+			SupportResolution::UserError,
+			SupportResolution::ThirdPartyMod,
+			SupportResolution::PlayerSetup
+		] {
+			let waiting = resolve(new_ticket(&db, AGENT).await, resolution)
+				.await
+				.expect("test step");
+			assert!(waiting.lines.is_empty());
+			let waiting = waiting.ticket;
+			assert_eq!(waiting.status, SupportTicketStatus::Pending);
+			assert_eq!(waiting.resolution, None);
+			assert_eq!(waiting.suggested_resolution, Some(resolution));
+
+			messages::insert(&db, &cipher, NewMessage {
+				ticket_id: waiting.id,
+				author_kind: Some(SupportAuthorKind::Contact),
+				content: "works now, thanks!",
+				..Default::default()
+			})
+			.await
+			.expect("test step");
+			let confirmed = SupportTickets::find_by_id(waiting.id)
+				.one(&db)
+				.await
+				.expect("test step")
+				.expect("test step");
+			let solved = resolve(confirmed, resolution)
+				.await
+				.expect("test step")
+				.ticket;
+			assert_eq!(solved.status, SupportTicketStatus::Resolved);
+			assert_eq!(solved.resolution, Some(resolution));
+		}
+
+		let checked = support_tickets::Model {
+			solve_check: Some(json!({ "choice": "fixed" })),
+			..new_ticket(&db, AGENT).await
+		};
+		let solved = resolve(checked, SupportResolution::Answered)
+			.await
+			.expect("test step");
+		assert_eq!(solved.ticket.status, SupportTicketStatus::Resolved);
+	}
+
+	#[tokio::test]
+	async fn a_filed_bug_waits_for_its_fix_once_every_tracked_issue_is_done() {
 		let Some(db) = scratch().await else {
 			return;
 		};
@@ -1436,6 +1780,27 @@ mod tests {
 		track(done).await.expect("test step");
 		let refused = resolve(SupportResolution::Answered).await.err();
 		assert_eq!(code(refused.expect("refused")), "workaround");
+		let applied = resolve(bug_filed).await.expect("test step");
+		assert_eq!(applied.ticket.status, SupportTicketStatus::OnHold);
+		assert_eq!(applied.ticket.resolution, None);
+		assert_eq!(applied.lines.len(), 1);
+
+		let holds = Fields {
+			status: Some(SupportTicketStatus::OnHold),
+			..Fields::default()
+		};
+		let hold = || {
+			apply(&db, &cipher, &settings, ticket.clone(), holds.clone(), None)
+		};
+		let applied = hold().await.expect("test step");
+		assert_eq!(applied.ticket.status, SupportTicketStatus::OnHold);
+
+		db.execute_unprepared(&format!(
+			"UPDATE support_issues SET state = 'closed_completed' WHERE id = '{issue}'"
+		))
+		.await
+		.expect("test step");
+		assert_eq!(code(hold().await.err().expect("refused")), "invalid");
 		let applied = resolve(bug_filed).await.expect("test step");
 		assert_eq!(applied.ticket.status, SupportTicketStatus::Resolved);
 		assert_eq!(applied.ticket.resolution, Some(bug_filed));

@@ -163,7 +163,21 @@ pub(in crate::api) struct RemoteIssue {
 	pub(in crate::api) state_reason: Option<String>,
 	#[serde(default)]
 	pub(in crate::api) pull_request: Option<Value>,
+	#[serde(default)]
+	pub(in crate::api) comments: u64,
+	#[serde(default)]
+	pub(in crate::api) assignees: Vec<Value>,
+	#[serde(default)]
+	pub(in crate::api) milestone: Option<Value>,
+	#[serde(default)]
+	pub(in crate::api) reactions: Reactions,
 	pub(in crate::api) repository_url: String
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(in crate::api) struct Reactions {
+	#[serde(default)]
+	pub(in crate::api) total_count: u64
 }
 
 impl RemoteIssue {
@@ -650,6 +664,33 @@ impl GitHubApp {
 					&token
 				)
 				.json(&json!({ "body": body }))
+			)
+			.await?;
+		if response.status() == StatusCode::UNAUTHORIZED {
+			self.tokens.invalidate(repo).await;
+		}
+		let _: Value = read(response).await?;
+		Ok(())
+	}
+
+	pub(in crate::api) async fn close_issue(
+		&self,
+		client: &Client,
+		repo: &str,
+		number: i32,
+		state_reason: &str
+	) -> Result<(), GitHubError> {
+		let token = self
+			.installation_token(client, repo)
+			.await
+			.map_err(|error| GitHubError::NotSent(Box::new(error)))?;
+		let response = self
+			.send(
+				request(
+					client.patch(format!("{API}/repos/{repo}/issues/{number}")),
+					&token
+				)
+				.json(&json!({ "state": "closed", "state_reason": state_reason }))
 			)
 			.await?;
 		if response.status() == StatusCode::UNAUTHORIZED {

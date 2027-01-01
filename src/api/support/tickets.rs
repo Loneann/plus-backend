@@ -41,6 +41,7 @@ use crate::{
 		copy,
 		discord::{self, Say},
 		events,
+		fix_wait,
 		guardrails,
 		held,
 		localized,
@@ -143,13 +144,18 @@ pub(super) async fn of_contact(
 		.await
 }
 
+/// A ticket the agent opened at the player's request still counts as the
+/// player's own.
 fn not_split() -> SimpleExpr {
 	Expr::cust(
 		"NOT EXISTS (SELECT 1 FROM support_events e WHERE e.ticket_id = \
-		 support_tickets.id AND e.kind = 'merge' AND e.data->>'action' = 'split_from')"
+		 support_tickets.id AND e.kind = 'merge' AND e.data->>'action' = 'split_from' \
+		 AND e.data->>'by' IS DISTINCT FROM 'agent')"
 	)
 }
 
+/// The tickets that count toward the player's limits. One that waits for a fix
+/// doesn't, since the player can't finish it.
 pub(super) async fn unsolved_of(
 	db: &impl ConnectionTrait,
 	contact_id: Uuid
@@ -157,6 +163,7 @@ pub(super) async fn unsolved_of(
 	SupportTickets::find()
 		.filter(support_tickets::Column::ContactId.eq(contact_id))
 		.filter(support_tickets::Column::Status.is_in(UNSOLVED))
+		.filter(fix_wait::waiting_filter().not())
 		.order_by_asc(support_tickets::Column::Number)
 		.all(db)
 		.await
@@ -235,6 +242,7 @@ pub(super) async fn close(
 	active.greeting_hold_at = Set(None);
 	active.solve_check = Set(None);
 	active.info_gathering_since = Set(None);
+	active.filing_since = Set(None);
 	let closed = active.update(db).await?;
 	events::write(
 		db,
@@ -982,6 +990,7 @@ pub(super) async fn count_unsolved(
 	SupportTickets::find()
 		.filter(support_tickets::Column::ContactId.eq(contact_id))
 		.filter(support_tickets::Column::Status.is_in(UNSOLVED))
+		.filter(fix_wait::waiting_filter().not())
 		.count(db)
 		.await
 }

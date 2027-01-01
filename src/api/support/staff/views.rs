@@ -52,6 +52,7 @@ use crate::{
 		SupportError,
 		SupportResult,
 		agent::live,
+		attachments::download_only,
 		contacts,
 		feed::{self, OWNERSHIP_EVENTS},
 		messages::merge_targets,
@@ -457,6 +458,9 @@ pub(in crate::api) struct StaffAttachment {
 	pub(in crate::api) content_type: String,
 	pub(in crate::api) size_bytes: i64,
 	pub(in crate::api) redacted: bool,
+	/// The player's raw file, unchecked. It can only be downloaded, never
+	/// previewed.
+	pub(in crate::api) download_only: bool,
 	pub(in crate::api) ready: bool,
 	pub(in crate::api) gone_at: Option<DateTime<FixedOffset>>,
 	pub(in crate::api) created_at: DateTime<FixedOffset>
@@ -473,6 +477,7 @@ impl From<&support_attachments::Model> for StaffAttachment {
 			content_type: value.content_type.clone(),
 			size_bytes: value.size_bytes,
 			redacted: value.redacted,
+			download_only: download_only(value),
 			ready: value.storage == SupportAttachmentStorage::DiscordRef
 				|| value.s3_key.is_some(),
 			gone_at: value.gone_at,
@@ -499,6 +504,7 @@ pub(in crate::api) struct StaffMessage {
 	pub(in crate::api) draft_actions: Option<Value>,
 	pub(in crate::api) awaiting_choice: bool,
 	pub(in crate::api) offers_fix: bool,
+	pub(in crate::api) reply_to_id: Option<i64>,
 	pub(in crate::api) on_discord: bool,
 	pub(in crate::api) attachment_ids: Vec<Uuid>,
 	pub(in crate::api) created_at: DateTime<FixedOffset>,
@@ -633,6 +639,7 @@ pub(in crate::api) async fn staff_messages(
 				draft_actions: open_json(cipher, row.draft_actions)?,
 				awaiting_choice: row.awaiting_choice,
 				offers_fix: row.offers_fix,
+				reply_to_id: row.reply_to_id,
 				on_discord: row.discord_message_id.is_some(),
 				attachment_ids: files.remove(&row.id).unwrap_or_default(),
 				created_at: row.created_at,

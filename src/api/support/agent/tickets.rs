@@ -63,11 +63,19 @@ use crate::{
 				HistoryPath,
 				audit::{AuditFinding, open_finding},
 				files,
+				filing,
 				handoff::{self, Handoff, Outcome, hand_off},
 				require_on,
 				tracked::{self, TrackedIssue},
 				triage::{self, Triage, triage},
-				turns::{data_loss_pending, hold, may_act, not_actionable}
+				turns::{
+					answers_request,
+					data_loss_pending,
+					hold,
+					hold_filing,
+					may_read,
+					not_actionable
+				}
 			},
 			contacts,
 			copy,
@@ -105,17 +113,17 @@ const WORK_SQL: &str =
 	 'contact' AND NOT m.internal) OR (m.to_agent AND t.assignment = 'agent')) AND \
 	 m.created_at > COALESCE(( SELECT MAX(a.started_at) FROM support_agent_turns a \
 	 WHERE a.ticket_id = t.id AND a.ended_at IS NOT NULL AND a.outcome IS DISTINCT FROM \
-	 'error'), '-infinity'::timestamptz) ) w ON true LEFT JOIN LATERAL ( SELECT \
-	 MIN(e.created_at) AS woke_at, (ARRAY_AGG(e.data->>'wake' ORDER BY e.id DESC))[1] \
-	 AS wake FROM support_events e WHERE e.ticket_id = t.id AND e.data->>'wake' IS NOT \
-	 NULL AND e.created_at > COALESCE(( SELECT MAX(a.started_at) FROM \
-	 support_agent_turns a WHERE a.ticket_id = t.id AND a.ended_at IS NOT NULL AND \
-	 a.outcome IS DISTINCT FROM 'error'), '-infinity'::timestamptz) ) k ON true LEFT \
-	 JOIN LATERAL ( SELECT MIN(e.created_at) AS audit_at FROM support_events e WHERE \
-	 e.ticket_id = t.id AND e.kind = 'audit' AND e.created_at > COALESCE(( SELECT \
-	 MAX(a.started_at) FROM support_agent_turns a WHERE a.ticket_id = t.id AND \
-	 a.ended_at IS NOT NULL AND a.outcome IS DISTINCT FROM 'error'), \
-	 '-infinity'::timestamptz) ) u ON true WHERE t.status <> 'closed' AND \
+	 'error' AND NOT a.filing), '-infinity'::timestamptz) ) w ON true LEFT JOIN LATERAL \
+	 ( SELECT MIN(e.created_at) AS woke_at, (ARRAY_AGG(e.data->>'wake' ORDER BY e.id \
+	 DESC))[1] AS wake FROM support_events e WHERE e.ticket_id = t.id AND \
+	 e.data->>'wake' IS NOT NULL AND e.created_at > COALESCE(( SELECT MAX(a.started_at) \
+	 FROM support_agent_turns a WHERE a.ticket_id = t.id AND a.ended_at IS NOT NULL AND \
+	 a.outcome IS DISTINCT FROM 'error' AND NOT a.filing), '-infinity'::timestamptz) ) \
+	 k ON true LEFT JOIN LATERAL ( SELECT MIN(e.created_at) AS audit_at FROM \
+	 support_events e WHERE e.ticket_id = t.id AND e.kind = 'audit' AND e.created_at > \
+	 COALESCE(( SELECT MAX(a.started_at) FROM support_agent_turns a WHERE a.ticket_id = \
+	 t.id AND a.ended_at IS NOT NULL AND a.outcome IS DISTINCT FROM 'error' AND NOT \
+	 a.filing), '-infinity'::timestamptz) ) u ON true WHERE t.status <> 'closed' AND \
 	 t.greeting_hold_at IS NULL AND ((t.assignment = 'agent' AND (t.agent_paused_until \
 	 IS NULL OR t.agent_paused_until <= now())) OR t.solve_check IS NOT NULL OR \
 	 t.info_gathering_since IS NOT NULL) AND (w.waiting_since IS NOT NULL OR \
@@ -131,10 +139,11 @@ const MATCHING_ISSUE_SQL: &str =
 	 t.id <> $2 AND i.state = 'open' AND i.number IS NOT NULL AND i.gone_at IS NULL AND \
 	 ($3::text IS NULL OR t.log_summary ->> 'suspected_mod' IS NULL OR \
 	 lower(t.log_summary ->> 'suspected_mod') = lower($3::text)) AND NOT EXISTS (SELECT \
-	 1 FROM support_ticket_issues o WHERE o.ticket_id = $2 AND o.issue_id = i.id) AND NOT \
-	 EXISTS (SELECT 1 FROM issue_fingerprints f JOIN github_issues g ON g.id = f.issue_id \
-	 WHERE g.support_issue_id = i.id AND f.fingerprint = $4::text AND f.removed_at IS NOT \
-	 NULL) GROUP BY i.id ORDER BY count(*) DESC, max(l.created_at) DESC LIMIT 1";
+	 1 FROM support_ticket_issues o WHERE o.ticket_id = $2 AND o.issue_id = i.id) AND \
+	 NOT EXISTS (SELECT 1 FROM issue_fingerprints f JOIN github_issues g ON g.id = \
+	 f.issue_id WHERE g.support_issue_id = i.id AND f.fingerprint = $4::text AND \
+	 f.removed_at IS NOT NULL) GROUP BY i.id ORDER BY count(*) DESC, max(l.created_at) \
+	 DESC LIMIT 1";
 
 #[derive(Debug, FromQueryResult)]
 struct WorkRow {
@@ -180,14 +189,16 @@ pub(super) fn work_doc(op: TransformOperation) -> TransformOperation {
 			 unanswered contact message, tickets whose Solved check hasn't asked its \
 			 question yet, agent-owned tickets with a `wake` no finished turn has \
 			 covered (`reason: wake`) and agent-owned tickets with an audit finding no \
-			 finished turn has covered (`reason: audit`), oldest first. `wake` is the \
-			 latest such wake's reason, with the same values as the event stream's \
-			 `wake` event. It comes with any `reason`, since a message can wait at the \
-			 same time. Plain acknowledgements don't count as waiting, except during a \
-			 Solved check. `ready_at` is when the quiet window after the player's last \
-			 message ends, or when that message was sent if it already looks complete; \
-			 a turn started before it answers `429 quiet_window`. Read it after a \
-			 reconnect; the event stream is the normal wake-up."
+			 finished turn has covered (`reason: audit`), oldest first. Bugs handed to \
+			 staff before anyone filed them come last, with `reason: wake` and `wake: \
+			 file_bug`. `wake` is the latest such wake's reason, with the same values \
+			 as the event stream's `wake` event. It comes with any `reason`, since a \
+			 message can wait at the same time. Plain acknowledgements don't count as \
+			 waiting, except during a Solved check. `ready_at` is when the quiet window \
+			 after the player's last message ends, or when that message was sent if it \
+			 already looks complete; a turn started before it answers `429 \
+			 quiet_window`. Read it after a reconnect; the event stream is the normal \
+			 wake-up."
 		)
 		.tag("support-agent")
 }
@@ -243,6 +254,12 @@ pub(super) async fn work(
 				(None, false, None, Some(_)) => WorkReason::Audit,
 				(None, false, None, None) => continue
 			};
+			if matches!(reason, WorkReason::Wake)
+				&& row.agent_owned
+				&& triage::staff_answered(&state.database, row.id).await?
+			{
+				continue;
+			}
 			items.push(WorkItem {
 				ticket_id: row.id,
 				number: row.number,
@@ -255,6 +272,24 @@ pub(super) async fn work(
 		if last_page {
 			break;
 		}
+	}
+	for ticket in filing::pending(agent).all(&state.database).await? {
+		if items.len() >= WORK_LIMIT {
+			break;
+		}
+		if agent.effective_mode(ticket.category.as_deref(), &ticket.project_ids)
+			== AgentMode::Off
+		{
+			continue;
+		}
+		items.push(WorkItem {
+			ticket_id: ticket.id,
+			number: ticket.number,
+			reason: WorkReason::Wake,
+			wake: Some(filing::WAKE.to_owned()),
+			waiting_since: ticket.filing_since,
+			ready_at: None
+		});
 	}
 	Ok(Json(items))
 }
@@ -351,6 +386,7 @@ pub(super) struct AgentReleaseWatch {
 pub(super) struct AgentTicketView {
 	id: Uuid,
 	number: i64,
+	subject: String,
 	source: SupportChannel,
 	status: SupportTicketStatus,
 	owner: AgentOwner,
@@ -380,7 +416,9 @@ pub(super) struct AgentTicketView {
 	messages: Vec<AgentMessage>,
 	whispers: Vec<AgentMessage>,
 	audit_finding: Option<AuditFinding>,
-	handoff_after_reply: Option<String>
+	handoff_after_reply: Option<String>,
+	asked_for_person: bool,
+	filing_only: bool
 }
 
 pub(super) fn get_doc(op: TransformOperation) -> TransformOperation {
@@ -404,9 +442,12 @@ pub(super) fn get_doc(op: TransformOperation) -> TransformOperation {
 			 `support_agent_issues`, oldest first. `projects` names the ticket's \
 			 projects, `linked` says whether the player linked a Minecraft account, and \
 			 `release_watches` lists the watches that haven't fired yet, with the ids \
-			 `remove_release_watch` takes. `409 \
-			 not_agent_owned` when the agent can't act on the ticket, `403` when its \
-			 mode is `off`."
+			 `remove_release_watch` takes. `asked_for_person` is true while the turn \
+			 started by the player's first request for a person hasn't answered it: the \
+			 agent has sent nothing yet, and this is its one turn before the ticket \
+			 goes to a person. `filing_only` is true when staff have the ticket and the \
+			 turn is only there to file or link the bug. `409 not_agent_owned` when the \
+			 agent can't act on the ticket, `403` when its mode is `off`."
 		)
 		.tag("support-agent")
 }
@@ -538,6 +579,24 @@ async fn maintainer_only(db: &impl ConnectionTrait, user_id: i32) -> SupportResu
 		&& bits & STAFF_BITS == 0)
 }
 
+/// The names of files staff attach are shown without screening. What's inside
+/// is still screened, because staff also pass on files they got from a player.
+/// A maintainer doesn't count, and neither does someone who isn't staff
+/// anymore.
+pub(super) async fn sent_by_staff(
+	db: &impl ConnectionTrait,
+	message: &support_messages::Model
+) -> SupportResult<bool> {
+	let Some(id) = message
+		.author_user_id
+		.filter(|_| message.author_kind == SupportAuthorKind::Staff)
+	else {
+		return Ok(false);
+	};
+	let bits = union(&roles_of(db, id).await?);
+	Ok(bits & (perm::ADMINISTRATOR | STAFF_BITS) != 0)
+}
+
 pub(super) fn shown_to_agent(row: &support_messages::Model) -> bool {
 	row.deleted_at.is_none()
 		&& !row.awaiting_choice
@@ -560,7 +619,7 @@ pub(super) async fn get(
 		.ok_or(SupportError::NotFound)?;
 	let mode = require_on(&settings, &ticket)?;
 	let now = Utc::now().fixed_offset();
-	if !may_act(&ticket, now) {
+	if !may_read(&ticket, now) {
 		return Err(not_actionable(&ticket, now));
 	}
 	let contact = contacts::by_id(db, ticket.contact_id)
@@ -636,6 +695,14 @@ pub(super) async fn get(
 	{
 		if !maintainers.contains(&id) && maintainer_only(db, id).await? {
 			maintainers.insert(id);
+		}
+	}
+	let mut staff_files = HashSet::new();
+	for row in &rows {
+		if let Some(ids) = files.get(&row.id)
+			&& sent_by_staff(db, row).await?
+		{
+			staff_files.extend(ids.iter().copied());
 		}
 	}
 	let mut messages = Vec::new();
@@ -788,6 +855,11 @@ pub(super) async fn get(
 	Ok(Json(AgentTicketView {
 		id: ticket.id,
 		number: ticket.number,
+		subject: if filter::check(&ticket.subject, list).is_some() {
+			copy::SCREEN_WITHHELD.to_owned()
+		} else {
+			ticket.subject.clone()
+		},
 		source: ticket.source,
 		status: ticket.status,
 		owner,
@@ -827,6 +899,8 @@ pub(super) async fn get(
 					.get(&attachment.id)
 					.map(|item| known.seen(item, &attachment.file_name))
 				{
+					_ if staff_files.contains(&attachment.id) =>
+						attachment.file_name.clone(),
 					Some(Seen::Clean) => attachment.file_name.clone(),
 					_ => copy::SCREEN_WITHHELD.to_owned()
 				},
@@ -837,6 +911,8 @@ pub(super) async fn get(
 		messages,
 		whispers,
 		audit_finding: open_finding(db, cipher, ticket.id).await?,
+		asked_for_person: answers_request(db, &ticket).await?,
+		filing_only: filing::offered(&ticket),
 		handoff_after_reply: data_loss_pending(db, ticket.id)
 			.await?
 			.then(|| "data_loss".to_owned())
@@ -889,7 +965,9 @@ pub(super) async fn note(
 	let settings = state.settings.get();
 	let content = checked_text(&body.content, settings.support.limits.max_message_chars)?;
 	let txn = state.database.begin().await?;
-	let ticket = hold(&txn, &settings, path.id, body.turn_id).await?;
+	let ticket = hold_filing(&txn, &settings, path.id, body.turn_id)
+		.await?
+		.ticket;
 	let message = messages::insert(&txn, cipher, NewMessage {
 		ticket_id: ticket.id,
 		author_kind: Some(SupportAuthorKind::Agent),
@@ -935,11 +1013,11 @@ pub(super) fn handoff_doc(op: TransformOperation) -> TransformOperation {
 			 tag, `summary` is kept as an internal handoff note, and the player gets \
 			 the handoff line (a system line when the agent hasn't replied yet). \
 			 `reason` is a short snake_case code; any other text is kept as `detail` \
-			 with reason `other`. `detail` is an optional plain reason staff see as \
-			 the ticket's `handoff_detail`, cut at 500 characters. `409 turn_stale` \
-			 when the turn no \
-			 longer holds the ticket, `409 gathering_only` during info-gathering, `409 \
-			 not_agent_owned` when the agent doesn't own it."
+			 with reason `other`. `detail` is an optional plain reason staff see as the \
+			 ticket's `handoff_detail`, cut at 500 characters. `409 turn_stale` when \
+			 the turn no longer holds the ticket, `409 filing_only` in a filing turn, \
+			 `409 gathering_only` during info-gathering, `409 not_agent_owned` when the \
+			 agent doesn't own it."
 		)
 		.tag("support-agent")
 }
@@ -961,7 +1039,10 @@ pub(super) async fn handoff(
 	let cipher = state.support_runtime.cipher()?;
 	let settings = state.settings.get();
 	let (reason, detail) = if valid_reason(&body.reason) {
-		(body.reason.as_str(), handoff::detail(body.detail.as_deref()))
+		(
+			body.reason.as_str(),
+			handoff::detail(body.detail.as_deref())
+		)
 	} else {
 		(
 			OTHER_REASON,
@@ -1044,7 +1125,7 @@ pub(super) async fn history(
 		.ok_or(SupportError::NotFound)?;
 	require_on(&settings, &ticket)?;
 	let now = Utc::now().fixed_offset();
-	if !may_act(&ticket, now) {
+	if !may_read(&ticket, now) {
 		return Err(not_actionable(&ticket, now));
 	}
 	let list = &settings.support_agent.screening.jailbreak_list;
@@ -1080,7 +1161,70 @@ pub(super) async fn history(
 
 #[cfg(test)]
 mod tests {
-	use super::valid_reason;
+	use entities::{prelude::*, support_messages};
+	use migrations::{Migrator, MigratorTrait};
+	use sea_orm::{
+		ColumnTrait,
+		ConnectionTrait,
+		Database,
+		EntityTrait,
+		QueryFilter,
+		QueryOrder
+	};
+	use uuid::Uuid;
+
+	use super::{sent_by_staff, valid_reason};
+	use crate::api::permissions::perm;
+
+	// Runs against a scratch database when SUPPORT_TEST_DATABASE_URL is set.
+	#[tokio::test]
+	async fn only_current_staff_count_as_staff() {
+		let Ok(url) = std::env::var("SUPPORT_TEST_DATABASE_URL") else {
+			return;
+		};
+		let db = Database::connect(url).await.expect("test step");
+		Migrator::up(&db, None).await.expect("test step");
+		let ticket = Uuid::new_v4();
+		db.execute_unprepared(&format!(
+			"INSERT INTO support_contacts (id, discord_user_id) VALUES ('{ticket}', \
+			 '{ticket}'); INSERT INTO support_tickets (id, contact_id, source, status) \
+			 VALUES ('{ticket}', '{ticket}', 'discord', 'open')"
+		))
+		.await
+		.expect("test step");
+		for (bits, kind, expected) in [
+			(perm::MANAGE_SUPPORT, "staff", true),
+			(perm::SUPPORT_DEV, "staff", false),
+			(0, "staff", false),
+			(perm::MANAGE_SUPPORT, "contact", false)
+		] {
+			let name = Uuid::new_v4();
+			db.execute_unprepared(&format!(
+				"WITH author AS (INSERT INTO \"user\" (minecraft_uuid) VALUES \
+				 ('{name}') RETURNING id), granted AS (INSERT INTO role (name, \
+				 position, permissions) VALUES ('{name}', 1, {bits}) RETURNING id), \
+				 held AS (INSERT INTO support_messages (ticket_id, author_kind, \
+				 author_user_id, channel, content, internal, to_agent) SELECT \
+				 '{ticket}', '{kind}'::support_author_kind, id, 'discord', '', true, \
+				 true FROM author) INSERT INTO user_role (user_id, role_id) SELECT \
+				 author.id, granted.id FROM author, granted"
+			))
+			.await
+			.expect("test step");
+			let message = SupportMessages::find()
+				.order_by_desc(support_messages::Column::Id)
+				.filter(support_messages::Column::TicketId.eq(ticket))
+				.one(&db)
+				.await
+				.expect("test step")
+				.expect("test step");
+			assert_eq!(
+				sent_by_staff(&db, &message).await.expect("test step"),
+				expected,
+				"{kind} {bits}"
+			);
+		}
+	}
 
 	#[test]
 	fn handoff_reasons_are_short_codes() {

@@ -47,7 +47,7 @@ use crate::{
 			alerts,
 			copy,
 			events,
-			issue_sync,
+			fix_wait,
 			messages,
 			reviews,
 			screening::{
@@ -123,8 +123,8 @@ const CANDIDATES_SQL: &str =
 	 (SELECT 1 FROM support_events e WHERE e.ticket_id = t.id AND e.kind = 'audit' AND \
 	 e.created_at > COALESCE((SELECT MAX(a.started_at) FROM support_agent_turns a WHERE \
 	 a.ticket_id = t.id AND a.ended_at IS NOT NULL AND a.outcome IS DISTINCT FROM \
-	 'error'), '-infinity'::timestamptz)) ORDER BY (t.id = ANY($1)) DESC, d.at ASC \
-	 NULLS FIRST, t.updated_at ASC LIMIT $2";
+	 'error' AND NOT a.filing), '-infinity'::timestamptz)) ORDER BY (t.id = ANY($1)) \
+	 DESC, d.at ASC NULLS FIRST, t.updated_at ASC LIMIT $2";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -252,7 +252,7 @@ fn found(line: &ResultLine) -> (Found, Usage) {
 	)
 }
 
-fn prices(model: &str) -> (f64, f64) {
+pub(in crate::api) fn prices(model: &str) -> (f64, f64) {
 	let per_million = if model.contains("haiku") {
 		(0.10, 0.50)
 	} else if model.contains("opus") {
@@ -334,7 +334,7 @@ async fn standing(
 				&& ticket.snooze_release.is_none()
 				&& ticket.incident_id.is_none()
 				&& tracked::ever_tracked(db, ticket.id).await?
-				&& !issue_sync::has_draft(db, ticket.id).await? =>
+				&& fix_wait::awaited(db, ticket.id, None).await?.is_none() =>
 			"on hold with nothing to end the hold: set the status to pending or \
 			 resolved, or snooze it",
 		SupportTicketStatus::OnHold => "on hold",

@@ -1,6 +1,5 @@
 use std::{
 	collections::{HashMap, HashSet},
-	slice,
 	sync::{LazyLock, Mutex, PoisonError}
 };
 
@@ -24,6 +23,7 @@ use entities::{
 		SupportAuthorKind,
 		SupportChannel,
 		SupportIssueState,
+		SupportResolution,
 		SupportTicketStatus,
 		SupportWatchSource
 	},
@@ -42,6 +42,7 @@ use sea_orm::{
 	ActiveModelTrait,
 	ColumnTrait,
 	ConnectionTrait,
+	DbBackend,
 	DbErr,
 	EntityTrait,
 	ModelTrait,
@@ -49,6 +50,7 @@ use sea_orm::{
 	QueryOrder,
 	QuerySelect,
 	Set,
+	Statement,
 	TransactionTrait,
 	sea_query::{Expr, OnConflict}
 };
@@ -57,8 +59,10 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::issues::{
+	Filed,
 	IssueError,
 	IssueFields,
+	Typed,
 	check_personal,
 	clean,
 	issue_event,
@@ -74,12 +78,19 @@ use super::issues::{
 use crate::api::{
 	ApiState,
 	permissions::perm,
+	settings::Settings,
 	support::{
 		SupportError,
 		SupportResult,
-		agent::{issues::filed_today, ticket_mode, tracked},
+		agent::{
+			filing,
+			issues::{CAP_REASON, MODE_REASON, check_polydium_repo, filed_today},
+			ticket_mode,
+			tracked
+		},
 		alerts,
 		count_comment,
+		crashes,
 		events,
 		github::{GitHubStatus, IssueLookup},
 		issue_sync::{
@@ -105,7 +116,7 @@ use crate::api::{
 		ownership::{self, Owner},
 		player::{announce_messages, announce_ticket},
 		read_log::{self, Reach},
-		releases::SOURCE_BUNDLES,
+		releases::{self, SOURCE_BUNDLES},
 		settings::AgentMode,
 		snooze,
 		staff::access::{
@@ -121,6 +132,7 @@ use crate::api::{
 		versions::same_version
 	}
 };
+use crate::utils::encryption::MessageCipher;
 
 type FixGate = StaffGate<{ perm::MANAGE_SUPPORT | perm::SUPPORT_DEV }>;
 type ListGate =
@@ -131,6 +143,30 @@ const MAX_SEARCH_CHARS: usize = 200;
 const LIST_ROUTE: &str = "GET /admin/support/issues";
 const MAX_SIMILAR: usize = 3;
 const RETRY_BATCH: u64 = 20;
+const HELD_REASONS: [&str; 2] = [MODE_REASON, CAP_REASON];
+// The fix of an issue completed in the last 90 days may be what an older draft
+// asks for.
+const KNOWN_SQL: &str =
+	"SELECT i.title, EXISTS (SELECT 1 FROM support_crash_fingerprints f WHERE \
+	 f.issue_id = i.id AND $2::jsonb ? f.fingerprint) AS same_crash FROM \
+	 support_issues i WHERE (i.state = 'open' OR (i.state = 'closed_completed' AND \
+	 i.closed_at > now() - interval '90 days')) AND i.gone_at IS NULL AND lower(i.repo) \
+	 = lower($1) UNION ALL SELECT g.title, EXISTS (SELECT 1 FROM issue_fingerprints f \
+	 WHERE f.issue_id = g.id AND f.removed_at IS NULL AND $2::jsonb ? f.fingerprint) \
+	 FROM github_issues g JOIN github_repos r ON r.id = g.repo_id WHERE (g.state = \
+	 'open' OR (COALESCE(g.state_reason, 'completed') = 'completed' AND g.closed_at > \
+	 now() - interval '90 days')) AND g.gone_at IS NULL AND lower(r.full_name) = \
+	 lower($1)";
+// A draft waits while staff can still send a reply of the agent, and for a day
+// after they threw one away, so they have time to discard the draft as well.
+const UNDECIDED_REPLY_SQL: &str =
+	"SELECT 1 FROM support_messages m JOIN support_tickets t ON t.id = m.ticket_id \
+	 WHERE (t.id = (SELECT i.body_ticket_id FROM support_issues i WHERE i.id = $1) OR \
+	 t.id IN (SELECT l.ticket_id FROM support_ticket_issues l WHERE l.issue_id = $1)) \
+	 AND m.author_kind = 'agent' AND (m.deleted_at > now() - interval '1 day' OR \
+	 (m.deleted_at IS NULL AND (m.delivery = 'held' OR (m.draft_state = 'pending' AND \
+	 m.delivery <> 'dropped' AND t.assignment = 'agent' AND t.status <> 'closed')))) \
+	 LIMIT 1";
 const LATER: TimeDelta = TimeDelta::hours(1);
 const SIMILAR_AT: f64 = 0.3;
 const DUPLICATE_AT: f64 = 0.6;
@@ -323,6 +359,7 @@ struct Context {
 	links: HashMap<Uuid, Vec<support_tickets::Model>>,
 	names: HashMap<Uuid, String>,
 	watches: Vec<support_release_watches::Model>,
+	told: HashSet<Uuid>,
 	candidates: Vec<support_issues::Model>,
 	counts: HashMap<Uuid, usize>
 }
@@ -420,6 +457,7 @@ async fn context(
 			.map(|contact| (contact.id, contact.display_name))
 			.collect()
 	};
+	let told = releases::told(db, ticket_ids.clone()).await?;
 	let watches = if ticket_ids.is_empty() {
 		Vec::new()
 	} else {
@@ -442,6 +480,7 @@ async fn context(
 		links,
 		names,
 		watches,
+		told,
 		candidates,
 		counts
 	})
@@ -498,30 +537,31 @@ fn delivery_of(
 		.filter(|ticket| ticket.incident_id.is_none())
 		.collect();
 	let in_incident = tickets.len() - waiting.len();
-	let fired: Vec<DateTime<FixedOffset>> = waiting
+	let fired: Vec<&support_release_watches::Model> = context
+		.watches
 		.iter()
-		.filter_map(|ticket| {
-			context
-				.watches
-				.iter()
-				.filter(|watch| {
-					watch.ticket_id == ticket.id
-						&& watch.issue_id == Some(issue.id)
-						&& watch.project_id == project_id
-						&& same_version(&watch.version, &version)
-				})
-				.find_map(|watch| watch.fired_at)
+		.filter(|watch| {
+			watch.fired_at.is_some()
+				&& watch.issue_id == Some(issue.id)
+				&& watch.project_id == project_id
+				&& same_version(&watch.version, &version)
+				&& waiting.iter().any(|ticket| ticket.id == watch.ticket_id)
 		})
 		.collect();
-	let told = fired.len();
+	let told_at: HashMap<Uuid, DateTime<FixedOffset>> = fired
+		.iter()
+		.filter(|watch| context.told.contains(&watch.id))
+		.filter_map(|watch| Some((watch.ticket_id, watch.fired_at?)))
+		.collect();
+	let told = told_at.len();
 	let total = waiting.len();
 	Some(Delivery {
-		released: told > 0,
+		released: !fired.is_empty(),
 		told,
 		total,
 		note: (in_incident > 0).then(|| format!("{in_incident} in an incident")),
 		done_at: (total > 0 && told >= total)
-			.then(|| fired.iter().max().copied())
+			.then(|| told_at.values().max().copied())
 			.flatten()
 	})
 }
@@ -841,7 +881,11 @@ async fn edit_fields(
 		staff.require(db, &ticket, Need::Manage).await?;
 	}
 	let fields = scrub_fields(clean(fields)?);
-	check_personal(&fields, &draft_blocklist(db, issue.id).await?)?;
+	check_personal(
+		&fields,
+		&draft_blocklist(db, issue.id).await?,
+		Typed::ByStaff
+	)?;
 	let stored = serde_json::to_value(&fields)
 		.map_err(|error| SupportError::internal(error.to_string()))?;
 	let mut active: support_issues::ActiveModel = issue.clone().into();
@@ -896,6 +940,7 @@ async fn set_fix(
 		.filter(support_release_watches::Column::IssueId.eq(issue.id))
 		.filter(support_release_watches::Column::Source.eq(SupportWatchSource::Issue))
 		.filter(support_release_watches::Column::FiredAt.is_not_null())
+		.filter(releases::owed_filter().not())
 		.all(&txn)
 		.await?
 		.into_iter()
@@ -907,7 +952,8 @@ async fn set_fix(
 	let issue = active.update(&txn).await?;
 	settle(&txn, issue.id, &[FIXED_VERSION]).await?;
 	tickets.retain(|ticket| !told.contains(&ticket.id));
-	add_watches(&txn, &issue, &tickets, Some(staff.user.id)).await?;
+	add_watches(&txn, &issue, &tickets, Some(staff.user.id), false).await?;
+	releases::retarget_watches(&txn, &issue).await?;
 	txn.commit().await?;
 	issue_sync::tracker_attach(&issue.repo, issue.number);
 	Ok(())
@@ -1001,15 +1047,18 @@ pub(super) fn file_draft_doc(op: TransformOperation) -> TransformOperation {
 		.description(
 			"Runs the privacy check on the draft's fields again (`422 personal_data`), \
 			 files it with the `support` label and the repo's own bug label (`bug` when \
-			 it has none) and resolves its linked tickets as `bug_filed`, except those \
-			 with unfinished tracked issues, which reopen when only the draft held \
-			 them. `409 not_draft` when it's already filed, `409 issue_filing` while \
+			 it has none) and puts its unsolved linked tickets `on_hold` until the fix \
+			 ships, except those with unfinished tracked issues, which reopen when only \
+			 the draft held them. `409 not_draft` when it's already filed, `409 issue_filing` while \
 			 it's being filed, `503 github_not_configured` without the GitHub app, `502 \
 			 github_unavailable` when GitHub fails (the draft stays, with \
 			 `draft_reason: github_error`, and is retried for a week when GitHub surely \
 			 didn't file it), `500 filed_not_recorded` when the issue was filed but its \
 			 tickets couldn't be updated. Drafts filed by staff don't count toward the \
-			 daily cap. Requires `MANAGE_SUPPORT`."
+			 daily cap. The agent's `mode` and `cap` drafts are also filed on their \
+			 own, oldest first, once their mode is `send` and the repo is under its \
+			 cap; their tickets that were `on_hold` then wait for the fix too. Requires \
+			 `MANAGE_SUPPORT`."
 		)
 		.tag("support")
 }
@@ -1048,6 +1097,23 @@ fn waits_for_filing(ticket: &support_tickets::Model, agent_draft: bool) -> bool 
 		&& ticket.escalated_at.is_none()
 }
 
+/// `held` drafts were kept back by the agent's mode or the daily cap, so their
+/// tickets don't have to be the agent's anymore.
+async fn after_filed(
+	db: &impl ConnectionTrait,
+	cipher: &MessageCipher,
+	staff: Option<&SupportStaff>,
+	contact: &support_contacts::Model,
+	ticket: support_tickets::Model,
+	held: bool,
+	unowned: bool
+) -> Result<Filed, DbErr> {
+	if staff.is_none() && !waits_for_filing(&ticket, unowned && !held) {
+		return Ok((ticket, Vec::new(), None));
+	}
+	resolve_filed(db, cipher, staff, contact, ticket).await
+}
+
 pub(in crate::api::support) async fn retry_filings(
 	state: &ApiState
 ) -> SupportResult<()> {
@@ -1081,7 +1147,9 @@ pub(in crate::api::support) async fn retry_filings(
 			continue;
 		}
 		let agent_draft = issue.created_by.is_none();
-		if !tickets.iter().any(|ticket| may_retry(ticket, agent_draft)) {
+		if !tickets.iter().any(|ticket| may_retry(ticket, agent_draft))
+			&& !filing::drafted(db, issue.id).await?
+		{
 			continue;
 		}
 		let settings = state.settings.get();
@@ -1098,10 +1166,139 @@ pub(in crate::api::support) async fn retry_filings(
 		if let Err(error) = file_saved(state, issue.id, None).await {
 			tracing::warn!(%error, issue_id = %issue.id, "retrying a GitHub filing failed");
 			// During an outage every draft would wait for its own timeout.
-			break;
+			return Ok(());
 		}
 	}
+	file_held(state).await
+}
+
+/// Files at most one draft per call, so a backlog reaches GitHub slowly.
+async fn file_held(state: &ApiState) -> SupportResult<()> {
+	let db = &state.database;
+	let Some(issue) = next_held(db, &state.settings.get()).await? else {
+		return Ok(());
+	};
+	let now = Utc::now().fixed_offset();
+	let claimed = SupportIssues::update_many()
+		.col_expr(support_issues::Column::RetryAt, Expr::value(now + LATER))
+		.filter(support_issues::Column::Id.eq(issue.id))
+		.filter(support_issues::Column::State.eq(SupportIssueState::Draft))
+		.filter(support_issues::Column::DraftReason.is_in(HELD_REASONS))
+		.filter(
+			support_issues::Column::RetryAt
+				.is_null()
+				.or(support_issues::Column::RetryAt.lte(now))
+		)
+		.exec(db)
+		.await?
+		.rows_affected;
+	if claimed > 0
+		&& let Err(error) = file_saved(state, issue.id, None).await
+	{
+		tracing::warn!(%error, issue_id = %issue.id, "filing a held draft failed");
+	}
 	Ok(())
+}
+
+async fn next_held(
+	db: &impl ConnectionTrait,
+	settings: &Settings
+) -> SupportResult<Option<support_issues::Model>> {
+	let now = Utc::now();
+	let held = SupportIssues::find()
+		.filter(support_issues::Column::State.eq(SupportIssueState::Draft))
+		.filter(support_issues::Column::DraftReason.is_in(HELD_REASONS))
+		.filter(support_issues::Column::GoneAt.is_null())
+		.filter(support_issues::Column::CreatedBy.is_null())
+		.filter(support_issues::Column::AgentRunId.is_not_null())
+		.filter(
+			support_issues::Column::RetryAt
+				.is_null()
+				.or(support_issues::Column::RetryAt.lte(now))
+		)
+		.order_by_asc(support_issues::Column::CreatedAt)
+		.all(db)
+		.await?;
+	let cap = u64::from(settings.support.issues.daily_cap);
+	for issue in held {
+		if settings.support_agent.issue_mode(issue.project_id) != AgentMode::Send {
+			continue;
+		}
+		let tickets = linked_tickets(db, issue.id).await?;
+		if tickets.iter().all(needs_no_issue)
+			|| tickets.iter().any(|ticket| {
+				ticket_mode(settings, ticket) != AgentMode::Send
+					|| ticket.agent_paused_until.is_some_and(|until| until > now)
+			}) || filed_today(db, &issue.repo).await? >= cap
+			|| reply_undecided(db, issue.id).await?
+			|| already_known(db, &issue, &tickets).await?
+		{
+			continue;
+		}
+		return Ok(Some(issue));
+	}
+	Ok(None)
+}
+
+fn needs_no_issue(ticket: &support_tickets::Model) -> bool {
+	finished(ticket)
+		&& matches!(
+			ticket.resolution,
+			Some(
+				SupportResolution::Fixed
+					| SupportResolution::KnownIssue
+					| SupportResolution::UserError
+					| SupportResolution::ThirdPartyMod
+					| SupportResolution::PlayerSetup
+					| SupportResolution::Unsupported
+					| SupportResolution::Duplicate
+					| SupportResolution::WontFix
+					| SupportResolution::NotSupport
+					| SupportResolution::Spam
+			)
+		)
+}
+
+async fn reply_undecided(
+	db: &impl ConnectionTrait,
+	issue_id: Uuid
+) -> Result<bool, DbErr> {
+	Ok(db
+		.query_one(Statement::from_sql_and_values(
+			DbBackend::Postgres,
+			UNDECIDED_REPLY_SQL,
+			[issue_id.into()]
+		))
+		.await?
+		.is_some())
+}
+
+async fn already_known(
+	db: &impl ConnectionTrait,
+	issue: &support_issues::Model,
+	tickets: &[support_tickets::Model]
+) -> Result<bool, DbErr> {
+	let mine = words(&issue.title);
+	let crashes: Vec<&str> = tickets
+		.iter()
+		.filter_map(|ticket| crashes::of_summary(ticket.log_summary.as_ref()))
+		.collect();
+	let known = db
+		.query_all(Statement::from_sql_and_values(
+			DbBackend::Postgres,
+			KNOWN_SQL,
+			[issue.repo.as_str().into(), json!(crashes).into()]
+		))
+		.await?;
+	for row in known {
+		let title: String = row.try_get("", "title")?;
+		if row.try_get("", "same_crash")?
+			|| similarity(&mine, &words(&title)) >= DUPLICATE_AT
+		{
+			return Ok(true);
+		}
+	}
+	Ok(false)
 }
 
 async fn file_saved(
@@ -1132,13 +1329,23 @@ async fn file_saved(
 	if issue.draft_reason.is_none() || (staff.is_none() && issue.retry_at.is_none()) {
 		return Err(filing_now().into());
 	}
+	let held = staff.is_none() && issue.draft_reason.as_deref() != Some(GITHUB_ERROR);
 	let repo = issue_sync::require_repo(state, &issue.repo).await?;
 	let fields: IssueFields =
 		serde_json::from_value(issue.fields.clone()).map_err(|_| {
 			SupportError::invalid("The draft's fields are incomplete. Edit them first.")
 		})?;
 	let fields = scrub_fields(clean(fields)?);
-	check_personal(&fields, &draft_blocklist(db, issue.id).await?)?;
+	if held {
+		check_polydium_repo(&repo, &fields.versions)?;
+	}
+	// The agent's own fields passed its stricter check before they were saved, so a
+	// server named here was typed by staff.
+	check_personal(
+		&fields,
+		&draft_blocklist(db, issue.id).await?,
+		Typed::ByStaff
+	)?;
 	let tickets = linked_tickets(db, issue.id).await?;
 	if let Some(staff) = staff {
 		for ticket in &tickets {
@@ -1162,6 +1369,10 @@ async fn file_saved(
 			support_issues::Column::RetryAt,
 			Expr::value(None::<DateTime<FixedOffset>>)
 		)
+		.col_expr(
+			support_issues::Column::DraftReason,
+			Expr::value(GITHUB_ERROR)
+		)
 		.filter(support_issues::Column::Id.eq(issue.id))
 		.exec(db)
 		.await?;
@@ -1177,8 +1388,13 @@ async fn file_saved(
 			tracing::warn!(%error, repo, "filing a draft issue on GitHub failed");
 			issue_sync::github_failed(state).await;
 			let mut active: support_issues::ActiveModel = issue.clone().into();
-			active.draft_reason = Set(Some(GITHUB_ERROR.to_owned()));
-			active.retry_at = Set(issue_sync::retry_after(&error, &issue));
+			if held && error.safe_to_retry() {
+				active.draft_reason = Set(issue.draft_reason.clone());
+				active.retry_at = Set(Some(Utc::now().fixed_offset() + LATER));
+			} else {
+				active.draft_reason = Set(Some(GITHUB_ERROR.to_owned()));
+				active.retry_at = Set(issue_sync::retry_after(&error, &issue));
+			}
 			active.update(db).await?;
 			return Err(IssueError::GitHubUnavailable { issue_id: issue.id });
 		}
@@ -1205,11 +1421,7 @@ async fn file_saved(
 				.await?;
 			let (contact, user) = owner(&txn, &ticket).await?;
 			let (ticket, lines, wake) =
-				if staff.is_none() && !waits_for_filing(&ticket, unowned) {
-					(ticket, Vec::new(), None)
-				} else {
-					resolve_filed(&txn, cipher, staff, &contact, ticket).await?
-				};
+				after_filed(&txn, cipher, staff, &contact, ticket, held, unowned).await?;
 			done.push((ticket, user, lines, wake));
 		}
 		txn.commit().await?;
@@ -1363,10 +1575,13 @@ pub(super) fn link_doc(op: TransformOperation) -> TransformOperation {
 		.summary("Link a ticket to an issue")
 		.description(
 			"Links the ticket to this issue row. On an open filed issue, an unsolved \
-			 ticket resolves as `bug_filed` unless it has unfinished tracked issues. On \
+			 ticket goes `on_hold` until the fix ships unless it has unfinished tracked \
+			 issues. On \
 			 a draft, an open or pending ticket moves to `on_hold`. On an issue closed \
 			 as completed with its fixed version set, the ticket gets a release watch. \
-			 `409 issue_gone` when the issue is gone from GitHub. Requires \
+			 The player gets its message however long ago they last wrote, also when an \
+			 earlier watch or the ticket's incident held the message back. Nobody gets \
+			 it twice. `409 issue_gone` when the issue is gone from GitHub. Requires \
 			 `MANAGE_SUPPORT`."
 		)
 		.tag("support")
@@ -1521,11 +1736,7 @@ async fn link_ticket(
 			finished = Some((ticket, user, lines, wake));
 		}
 		SupportIssueState::ClosedCompleted =>
-			if issue.fixed_in_version.is_some() {
-				let added =
-					add_watches(&txn, &issue, slice::from_ref(&ticket), Some(me)).await?;
-				fire = issue_sync::shipped_watches(&txn, &issue, added).await?;
-			},
+			fire = issue_sync::linked_watches(&txn, &issue, &ticket, Some(me)).await?,
 		SupportIssueState::ClosedNotPlanned | SupportIssueState::ClosedDuplicate => {}
 	}
 	let candidate = alerts::issue_candidate(&txn, &issue).await?;
@@ -1551,6 +1762,9 @@ async fn link_ticket(
 		}
 	}
 	issue_sync::fire_watches(state, &fire).await;
+	if let Err(error) = releases::after_staff_link(state, &issue, ticket_id).await {
+		tracing::warn!(%error, %ticket_id, "a linked ticket's incident fix wasn't sent");
+	}
 	issue_sync::tracker_attach(&issue.repo, issue.number);
 	Ok(())
 }
@@ -1632,5 +1846,323 @@ mod tests {
 		assert!(similarity(&crash, &crash) >= DUPLICATE_AT);
 		assert_eq!(similarity(&words(""), &crash), 0.0);
 		assert!(!words("the and with").contains("the"));
+	}
+
+	// Runs against a scratch database when SUPPORT_TEST_DATABASE_URL is set.
+	#[tokio::test]
+	async fn only_players_who_got_a_message_count_as_told() {
+		use entities::prelude::SupportIssues;
+		use migrations::{Migrator, MigratorTrait};
+		use sea_orm::{ConnectionTrait, Database, EntityTrait};
+
+		use super::{context, delivery_of};
+
+		let Ok(url) = std::env::var("SUPPORT_TEST_DATABASE_URL") else {
+			return;
+		};
+		let db = Database::connect(url).await.expect("test step");
+		Migrator::up(&db, None).await.expect("test step");
+		let [project, issue, incident] = [(); 3].map(|()| Uuid::new_v4());
+		db.execute_unprepared(&format!(
+			"INSERT INTO support_projects (id, slug, name) VALUES ('{project}', \
+			 '{project}', 'Test'); INSERT INTO support_issues (id, \
+			 project_id, repo, number, url, title, state, fixed_in_version) VALUES \
+			 ('{issue}', '{project}', 'test/{issue}', 1, \
+			 'https://github.com/test/{issue}', 'Crash', 'closed_completed', '1.3.9'); \
+			 INSERT INTO support_incidents (id, title, public_message, \
+			 github_issue_url) VALUES ('{incident}', 'Crash', 'Crash', \
+			 'https://github.com/test/{issue}')"
+		))
+		.await
+		.expect("test step");
+		for (fired, fix_sent, same_ticket) in [
+			(r#""delivered": false"#, None, true),
+			(r#""delivered": false"#, Some(true), true),
+			(r#""delivered": false"#, Some(true), false),
+			(r#""delivered": true"#, None, true),
+			(r#""delivered": false, "skipped": "duplicate""#, None, true),
+			(r#""delivered": false, "skipped": "incident""#, None, true),
+			(
+				r#""delivered": false, "skipped": "incident""#,
+				Some(false),
+				true
+			),
+			(
+				r#""delivered": false, "skipped": "incident""#,
+				Some(true),
+				true
+			),
+			// nothing says that the message was held back
+			(r#""delivered": false, "action": "removed""#, None, true)
+		] {
+			let [ticket, other, watch] = [(); 3].map(|()| Uuid::new_v4());
+			db.execute_unprepared(&format!(
+				"INSERT INTO support_contacts (id, discord_user_id) VALUES ('{ticket}', \
+				 '{ticket}'); INSERT INTO support_tickets (id, contact_id, source, \
+				 status) VALUES ('{ticket}', '{ticket}', 'discord', 'open'), \
+				 ('{other}', '{ticket}', 'discord', 'open'); INSERT INTO \
+				 support_ticket_issues (ticket_id, issue_id) VALUES ('{ticket}', \
+				 '{issue}'); INSERT INTO support_release_watches (id, ticket_id, \
+				 project_id, version, source, issue_id, fired_at) VALUES ('{watch}', \
+				 '{ticket}', '{project}', '1.3.9', 'issue', '{issue}', now()); INSERT \
+				 INTO support_events (ticket_id, kind, data) VALUES ('{ticket}', \
+				 'release_watch', '{{\"action\": \"fired\", \"watch_id\": \"{watch}\", \
+				 {fired}}}')"
+			))
+			.await
+			.expect("test step");
+			if let Some(delivered) = fix_sent {
+				let ticket = if same_ticket { ticket } else { other };
+				db.execute_unprepared(&format!(
+					"INSERT INTO support_events (ticket_id, kind, data) VALUES \
+					 ('{ticket}', 'incident', '{{\"action\": \"fix_sent\", \
+					 \"incident_id\": \"{incident}\", \"delivered\": {delivered}}}')"
+				))
+				.await
+				.expect("test step");
+			}
+		}
+		let issue = SupportIssues::find_by_id(issue)
+			.one(&db)
+			.await
+			.expect("test step")
+			.expect("test step");
+		let found = context(&db, std::slice::from_ref(&issue), true)
+			.await
+			.expect("test step");
+		let delivery =
+			delivery_of(&issue, &found.links[&issue.id], &found).expect("a delivery");
+		assert!(delivery.released && delivery.done_at.is_none());
+		assert_eq!((delivery.told, delivery.total), (6, 9));
+	}
+
+	// Runs against a scratch database when SUPPORT_TEST_DATABASE_URL is set.
+	#[tokio::test]
+	async fn held_drafts_are_filed_once_nothing_holds_them() {
+		use migrations::{Migrator, MigratorTrait};
+		use sea_orm::{
+			ColumnTrait,
+			ConnectionTrait,
+			Database,
+			EntityTrait,
+			QueryFilter,
+			TransactionTrait
+		};
+
+		use super::{SupportMessages, SupportTickets, next_held, support_messages};
+		use crate::api::{
+			settings::Settings,
+			support::{held, settings::AgentMode}
+		};
+
+		let Ok(url) = std::env::var("SUPPORT_TEST_DATABASE_URL") else {
+			return;
+		};
+		let db = Database::connect(url).await.expect("test step");
+		Migrator::up(&db, None).await.expect("test step");
+		let txn = db.begin().await.expect("test step");
+		let [project, capped, moded] = [(); 3].map(|()| Uuid::new_v4());
+		txn.execute_unprepared(&format!(
+			"INSERT INTO support_projects (id, slug, name) VALUES ('{project}', \
+			 '{project}', 'Test')"
+		))
+		.await
+		.expect("test step");
+		for (id, reason, title, day) in [
+			(moded, "mode", "Zoom key stays pressed", 2),
+			(capped, "cap", "Crash opening the editor", 3)
+		] {
+			txn.execute_unprepared(&format!(
+				"INSERT INTO support_contacts (id, discord_user_id) VALUES ('{id}', \
+				 '{id}'); INSERT INTO support_tickets (id, contact_id, source, \
+				 category, status) VALUES ('{id}', '{id}', 'discord', 'question', \
+				 'on_hold'); INSERT INTO support_issues (id, project_id, repo, title, \
+				 state, draft_reason, agent_run_id, created_at) VALUES ('{id}', \
+				 '{project}', '{project}', '{title}', 'draft', '{reason}', '{id}', \
+				 now() - interval '{day} days'); INSERT INTO support_ticket_issues \
+				 (ticket_id, issue_id) VALUES ('{id}', '{id}')"
+			))
+			.await
+			.expect("test step");
+		}
+		let mut settings = Settings::default();
+		settings.support_agent.enabled = true;
+		settings.support_agent.mode = AgentMode::Send;
+		// Keeps the drafts of other tests out.
+		settings.support_agent.category_modes =
+			[("bug".to_owned(), AgentMode::Draft)].into();
+		settings
+			.support_agent
+			.project_modes
+			.insert(project, AgentMode::Send);
+		settings.support.issues.daily_cap = 1;
+		let next = async |settings: &Settings| {
+			next_held(&txn, settings)
+				.await
+				.expect("test step")
+				.map(|issue| issue.id)
+		};
+		let run = async |sql: String| {
+			txn.execute_unprepared(&sql).await.expect("test step");
+		};
+
+		assert_eq!(next(&settings).await, Some(capped));
+
+		settings
+			.support_agent
+			.project_modes
+			.insert(project, AgentMode::Draft);
+		assert_eq!(next(&settings).await, None);
+		settings
+			.support_agent
+			.project_modes
+			.insert(project, AgentMode::Send);
+
+		run(format!(
+			"UPDATE support_tickets SET status = 'resolved', resolution = 'user_error' \
+			 WHERE id = '{capped}'"
+		))
+		.await;
+		assert_eq!(next(&settings).await, Some(moded));
+
+		let message = format!(
+			"INSERT INTO support_messages (ticket_id, author_kind, channel, content, \
+			 internal, agent_run_id, draft_state, draft_actions) VALUES ('{moded}', \
+			 'agent', 'discord', 'x', true, '{moded}', 'pending', '{{\"actions\": \
+			 [{{\"kind\": \"issue_linked\", \"issue_id\": \"{moded}\"}}]}}')"
+		);
+		run(message).await;
+		run(format!(
+			"UPDATE support_tickets SET assignment = 'agent' WHERE id = '{moded}'"
+		))
+		.await;
+		assert_eq!(next(&settings).await, None);
+		let ticket = SupportTickets::find_by_id(moded)
+			.one(&txn)
+			.await
+			.expect("test step")
+			.expect("test step");
+		let reply = SupportMessages::find()
+			.filter(support_messages::Column::TicketId.eq(moded))
+			.one(&txn)
+			.await
+			.expect("test step")
+			.expect("test step");
+		let assign = async |to: &str| {
+			run(format!(
+				"UPDATE support_tickets SET assignment = {to} WHERE id = '{moded}'"
+			))
+			.await;
+		};
+		assign("NULL").await;
+		assert_eq!(next(&settings).await, Some(moded));
+		assign("'agent'").await;
+		assert_eq!(next(&settings).await, None);
+		held::supersede_drafts(&txn, moded)
+			.await
+			.expect("test step");
+		assert_eq!(next(&settings).await, Some(moded));
+		for (delivery, filed) in [("held", None), ("dropped", Some(moded))] {
+			run(format!(
+				"UPDATE support_messages SET delivery = '{delivery}' WHERE id = {}",
+				reply.id
+			))
+			.await;
+			assert_eq!(next(&settings).await, filed);
+		}
+		held::discard(&txn, &ticket, &reply, None)
+			.await
+			.expect("test step");
+		run(format!(
+			"UPDATE support_messages SET deleted_at = now() WHERE id = {}",
+			reply.id
+		))
+		.await;
+		assert_eq!(next(&settings).await, None);
+		run(format!(
+			"UPDATE support_messages SET deleted_at = now() - interval '2 days' WHERE id \
+			 = {}",
+			reply.id
+		))
+		.await;
+		assert_eq!(next(&settings).await, Some(moded));
+
+		run(format!(
+			"INSERT INTO support_issues (id, repo, number, title, state) VALUES \
+			 (gen_random_uuid(), upper('{project}'), 7, 'Zoom key stays pressed', \
+			 'open')"
+		))
+		.await;
+		assert_eq!(next(&settings).await, None);
+		run(format!(
+			"UPDATE support_issues SET state = 'closed_completed', closed_at = now() - \
+			 interval '30 days' WHERE number = 7 AND repo = upper('{project}')"
+		))
+		.await;
+		assert_eq!(next(&settings).await, None);
+		run(format!(
+			"UPDATE support_issues SET closed_at = now() - interval '100 days' WHERE \
+			 number = 7 AND repo = upper('{project}')"
+		))
+		.await;
+		assert_eq!(next(&settings).await, Some(moded));
+		run(format!(
+			"UPDATE support_issues SET title = 'Other', agent_run_id = id, filed_at = \
+			 now() WHERE number = 7 AND repo = upper('{project}')"
+		))
+		.await;
+		assert_eq!(next(&settings).await, None);
+		settings.support.issues.daily_cap = 2;
+		assert_eq!(next(&settings).await, Some(moded));
+	}
+
+	#[tokio::test]
+	async fn filing_a_held_draft_makes_its_ticket_wait_for_the_fix() {
+		use entities::sea_orm_active_enums::SupportTicketStatus;
+
+		use super::after_filed;
+		use crate::api::support::{
+			fix_wait::{self, tests::Scratch},
+			issue_sync
+		};
+
+		let Some(scratch) = Scratch::open().await else {
+			return;
+		};
+		let (db, cipher) = (&scratch.db, &scratch.cipher);
+		let ticket = scratch.ticket("NULL").await;
+		scratch.issue(&ticket, "open").await;
+		let contact = scratch.contact(&ticket).await;
+		let ticket = issue_sync::hold(db, ticket, None).await.expect("test step");
+		assert!(!fix_wait::is_waiting(db, &ticket).await.expect("test step"));
+
+		let (kept, lines, _) =
+			after_filed(db, cipher, None, &contact, ticket, false, true)
+				.await
+				.expect("test step");
+		assert!(lines.is_empty());
+		assert!(!fix_wait::is_waiting(db, &kept).await.expect("test step"));
+
+		let (waiting, lines, _) =
+			after_filed(db, cipher, None, &contact, kept, true, true)
+				.await
+				.expect("test step");
+		assert_eq!(lines.len(), 1);
+		assert!(fix_wait::is_waiting(db, &waiting).await.expect("test step"));
+
+		scratch
+			.run(format!(
+				"UPDATE support_tickets SET status = 'resolved', resolution = \
+				 'user_error' WHERE id = '{}'",
+				waiting.id
+			))
+			.await;
+		let solved = scratch.load(waiting.id).await;
+		let (solved, lines, _) =
+			after_filed(db, cipher, None, &contact, solved, true, true)
+				.await
+				.expect("test step");
+		assert!(lines.is_empty());
+		assert_eq!(solved.status, SupportTicketStatus::Resolved);
 	}
 }

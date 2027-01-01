@@ -40,6 +40,7 @@ use sea_orm::{
 	ColumnTrait,
 	Condition,
 	ConnectionTrait,
+	DbErr,
 	EntityTrait,
 	Order,
 	PaginatorTrait,
@@ -50,7 +51,7 @@ use sea_orm::{
 	Set,
 	TransactionTrait,
 	Value as SqlValue,
-	sea_query::Expr
+	sea_query::{Expr, SimpleExpr}
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -59,6 +60,7 @@ use uuid::Uuid;
 use crate::{
 	api::{
 		ApiState,
+		permissions::perm,
 		support::{
 			SupportError,
 			SupportResult,
@@ -75,6 +77,8 @@ use crate::{
 			discord,
 			escalation,
 			events,
+			fix_wait,
+			held,
 			intake::Context,
 			language::{self, SET_BY_STAFF},
 			messages,
@@ -123,6 +127,8 @@ const UNREAD_RANK_SQL: &str = concat!(
 	"WHERE r.ticket_id = support_tickets.id AND r.user_id = $1), 0)) ",
 	"THEN 1 ELSE 0 END)"
 );
+pub(in crate::api) const SUBJECT_EVENT: &str = "subject";
+const MAX_SUBJECT_CHARS: usize = 100;
 const MAX_TAGS: usize = 32;
 const INCIDENT_SHOWN_SQL: &str = concat!(
 	"NOT EXISTS (SELECT 1 FROM support_incidents i ",
@@ -148,7 +154,9 @@ pub(super) struct TicketQuery {
 	project: Option<Uuid>,
 	build_project: Option<Uuid>,
 	incident: Option<Uuid>,
+	watching: Option<bool>,
 	tag: Option<String>,
+	exclude_tags: Option<String>,
 	source: Option<SupportChannel>,
 	language: Option<String>,
 	q: Option<String>,
@@ -183,15 +191,18 @@ pub(super) fn list_doc(op: TransformOperation) -> TransformOperation {
 			 `ownership=up_for_grabs` lists the longest wait first instead, by \
 			 `up_for_grabs_since`, and leaves out tickets in an active incident or \
 			 waiting on an incident fix; `incident_hidden` counts the ones it left out \
-			 under the same filters (0 for other views). `sort=escalated`, only with `ownership=escalated`, \
+			 under the same filters (0 for other views). Tickets escalated to a \
+			 developer are only in it with `SUPPORT_DEV`. `sort=escalated`, only with `ownership=escalated`, \
 			 lists the oldest escalation first, by `escalated_at`. `sort=unread`, \
 			 only with `incident`, lists the tickets unread for you first, then \
 			 newest first. `status` takes one \
-			 status or several separated by commas. `q` matches the subject, the contact's name or Discord name, a \
+			 status or several separated by commas. `exclude_tags` leaves out \
+			 tickets with any of the comma-separated tags. `q` matches the subject, the contact's name or Discord name, a \
 			 Discord ID, a Minecraft UUID or a ticket number (`1234` or `#1234`). It \
 			 doesn't search message text. `build_project` lists the tickets a test \
 			 build for that project can go to: the project is on the ticket or on an \
-			 issue linked to it. `ownership=stale` lists assigned `open` tickets whose \
+			 issue linked to it. `watching=true` lists only the tickets you watch. \
+			 `ownership=stale` lists assigned `open` tickets whose \
 			 owner hasn't replied since the assignment, or since their own last \
 			 reply, for the claim timeout (`support.claim_timeout_secs`, 36 hours by \
 			 default), and assigned tickets whose owner is away. `SUPPORT_DEV` without \
@@ -224,6 +235,18 @@ fn like_pattern(text: &str) -> String {
 		.replace('%', "\\%")
 		.replace('_', "\\_");
 	format!("%{escaped}%")
+}
+
+fn without_tags(raw: &str) -> Option<SimpleExpr> {
+	let tags: Vec<String> = raw
+		.split(',')
+		.map(str::trim)
+		.filter(|tag| !tag.is_empty())
+		.map(str::to_owned)
+		.collect();
+	(!tags.is_empty()).then(|| {
+		Expr::cust_with_values("NOT (support_tickets.tags && $1)", [SqlValue::from(tags)])
+	})
 }
 
 fn ownership_condition(ownership: Ownership, me: i32, timeout_secs: u64) -> Condition {
@@ -337,11 +360,22 @@ pub(super) async fn list(
 	if let Some(incident) = query.incident {
 		select = select.filter(support_tickets::Column::IncidentId.eq(incident));
 	}
+	if query.watching == Some(true) {
+		let watched = SupportWatchers::find()
+			.select_only()
+			.column(support_watchers::Column::TicketId)
+			.filter(support_watchers::Column::UserId.eq(staff.user.id))
+			.into_query();
+		select = select.filter(support_tickets::Column::Id.in_subquery(watched));
+	}
 	if let Some(tag) = query.tag.as_deref().filter(|value| !value.is_empty()) {
 		select = select
 			.filter(Expr::cust_with_values("$1 = ANY(support_tickets.tags)", [
 				tag.to_owned()
 			]));
+	}
+	if let Some(condition) = query.exclude_tags.as_deref().and_then(without_tags) {
+		select = select.filter(condition);
 	}
 	if let Some(source) = query.source {
 		select = select.filter(support_tickets::Column::Source.eq(source));
@@ -396,6 +430,9 @@ pub(super) async fn list(
 			matches = matches.add(support_tickets::Column::Number.eq(number));
 		}
 		select = select.filter(matches);
+	}
+	if query.ownership == Some(Ownership::UpForGrabs) && !staff.holds(perm::SUPPORT_DEV) {
+		select = select.filter(support_tickets::Column::EscalatedAt.is_null());
 	}
 	let incident_hidden = if query.ownership == Some(Ownership::UpForGrabs) {
 		select
@@ -545,7 +582,9 @@ pub(super) struct LinkApprovalView {
 	always_allow: bool,
 	created_at: DateTime<FixedOffset>,
 	expires_at: DateTime<FixedOffset>,
-	decided_at: Option<DateTime<FixedOffset>>
+	decided_at: Option<DateTime<FixedOffset>>,
+	reason: Option<String>,
+	suggest_site: bool
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -608,7 +647,9 @@ pub(super) fn get_doc(op: TransformOperation) -> TransformOperation {
 			 set) and `author_account_name` is the account name. A `rule` event's \
 			 `reply_id` is the automatic reply it sent; `resolved` says whether the \
 			 rule resolved the ticket, with the resolution in `resolved_as` and \
-			 `resolved_detail`."
+			 `resolved_detail`. Each of `link_approvals` has the agent's `reason` for \
+			 the link (`null` without one) and `suggest_site` when it suggested always \
+			 allowing the site."
 		)
 		.tag("support")
 }
@@ -818,7 +859,9 @@ pub(super) async fn get(
 			always_allow: approval.always_allow,
 			created_at: approval.created_at,
 			expires_at: approval.expires_at,
-			decided_at: approval.decided_at
+			decided_at: approval.decided_at,
+			reason: approval.reason,
+			suggest_site: approval.suggest_site
 		})
 		.collect();
 	Ok(Json(StaffTicketDetail {
@@ -871,6 +914,7 @@ pub(super) async fn get(
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub(super) struct TicketUpdate {
+	subject: Option<String>,
 	status: Option<SupportTicketStatus>,
 	resolution: Option<SupportResolution>,
 	resolution_detail: Option<String>,
@@ -909,12 +953,16 @@ pub(super) fn put_doc(op: TransformOperation) -> TransformOperation {
 	op.id("updateSupportStaffTicket")
 		.summary("Change a ticket's status, resolution or fields")
 		.description(
-			"`resolution` is required when `status` becomes `resolved` or `closed` (a \
+			"`subject` is the ticket's title: one line of 1 to 100 characters, trimmed. \
+			 The player sees it too, and the agent no longer changes it afterwards. \
+			 `resolution` is required when `status` becomes `resolved` or `closed` (a \
 			 resolved ticket being closed keeps its resolution), and \
 			 `resolution_detail` with `third_party_mod` (it's dropped for other \
 			 resolutions). `duplicate` and `known_issue` come only from a merge or an \
 			 incident fix. `bug_filed`, also as `suggested_resolution`, needs a filed \
-			 issue linked to the ticket (`422 no_issue`). `suggested_resolution` is \
+			 issue linked to the ticket (`422 no_issue`). While that issue isn't fixed, \
+			 resolving as `bug_filed` puts an unsolved ticket `on_hold` until the fix \
+			 ships instead. `suggested_resolution` is \
 			 what the player's \"It's fixed\" resolves with; it can't be `duplicate`, \
 			 `known_issue`, `no_reply` or `spam`, and `third_party_mod` needs \
 			 `resolution_detail` in the same request. Resolving tells the player on \
@@ -1017,6 +1065,21 @@ pub(in crate::api) fn clean_language(
 	}
 }
 
+pub(in crate::api) fn clean_subject(raw: &str) -> SupportResult<String> {
+	let subject = raw.trim();
+	if subject.is_empty()
+		|| subject.chars().count() > MAX_SUBJECT_CHARS
+		|| subject
+			.chars()
+			.any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+	{
+		return Err(SupportError::invalid(format!(
+			"subject must be one line of 1 to {MAX_SUBJECT_CHARS} characters"
+		)));
+	}
+	Ok(subject.to_owned())
+}
+
 pub(in crate::api) fn clean_tags(tags: Vec<String>) -> SupportResult<Vec<String>> {
 	let tags: BTreeSet<String> = tags
 		.into_iter()
@@ -1093,6 +1156,33 @@ pub(super) fn solved_lines(
 	}
 }
 
+/// Resolves the ticket, or puts it on hold when it's picked as `bug_filed`
+/// while the bug isn't fixed yet.
+async fn resolve_or_wait(
+	db: &impl ConnectionTrait,
+	cipher: &MessageCipher,
+	contact: &support_contacts::Model,
+	ticket: support_tickets::Model,
+	(resolution, detail): (SupportResolution, Option<String>),
+	me: i32,
+	name: &str
+) -> Result<(support_tickets::Model, Option<support_messages::Model>), DbErr> {
+	if resolution == SupportResolution::BugFiled
+		&& !is_solved(ticket.status)
+		&& fix_wait::awaited(db, ticket.id, None).await? == Some(true)
+	{
+		held::drop_held(db, ticket.id, "resolved").await?;
+		tracked::finish_all(db, ticket.id, resolution, None, Some(me), "staff").await?;
+		return fix_wait::wait(db, cipher, contact, ticket, Some(me), true).await;
+	}
+	let ticket =
+		tickets::resolve(db, ticket, resolution, detail, Some(me), "staff").await?;
+	let (in_game, on_discord, rating) = solved_lines(resolution, name);
+	let line = messages::system_line(db, cipher, ticket.id, &in_game).await?;
+	discord::solved_line(db, cipher, contact, &ticket, on_discord, rating).await?;
+	Ok((ticket, Some(line)))
+}
+
 pub(super) async fn put(
 	State(state): State<ApiState>,
 	StaffGate(staff): ManageGate,
@@ -1116,6 +1206,7 @@ pub(super) async fn put(
 	{
 		return Err(SupportError::invalid("priority is 0 (normal) or 1 (high)"));
 	}
+	let subject = body.subject.as_deref().map(clean_subject).transpose()?;
 	let tags = body.tags.map(clean_tags).transpose()?;
 	let language = body.language.map(clean_language).transpose()?;
 	let resolution_detail = body
@@ -1242,6 +1333,18 @@ pub(super) async fn put(
 	let mut changed = false;
 	let mut category_changed = false;
 	let mut routing_changed = false;
+	if let Some(subject) = subject.filter(|subject| *subject != ticket.subject) {
+		events::write(
+			&txn,
+			ticket.id,
+			Some(me),
+			SUBJECT_EVENT,
+			json!({ "from": ticket.subject, "to": subject })
+		)
+		.await?;
+		active.subject = Set(subject);
+		changed = true;
+	}
 	if let Some(category) = body
 		.category
 		.filter(|category| ticket.category.as_ref() != Some(category))
@@ -1391,19 +1494,19 @@ pub(super) async fn put(
 			let resolution = body.resolution.ok_or_else(|| {
 				SupportError::invalid("resolution is required to resolve a ticket")
 			})?;
-			ticket = tickets::resolve(
+			let detail = detail_for(resolution, resolution_detail.clone());
+			let (solved, line) = resolve_or_wait(
 				&txn,
+				cipher,
+				&contact,
 				ticket,
-				resolution,
-				detail_for(resolution, resolution_detail.clone()),
-				Some(me),
-				"staff"
+				(resolution, detail),
+				me,
+				&name
 			)
 			.await?;
-			let (in_game, on_discord, rating) = solved_lines(resolution, &name);
-			lines.push(messages::system_line(&txn, cipher, ticket.id, &in_game).await?);
-			discord::solved_line(&txn, cipher, &contact, &ticket, on_discord, rating)
-				.await?;
+			ticket = solved;
+			lines.extend(line);
 		}
 		Some(SupportTicketStatus::Closed) => {
 			let resolution = body.resolution.or(ticket.resolution).ok_or_else(|| {
@@ -1507,15 +1610,90 @@ pub(super) async fn put(
 
 #[cfg(test)]
 mod tests {
-	use entities::sea_orm_active_enums::SupportResolution;
+	use entities::{
+		prelude::*,
+		sea_orm_active_enums::{SupportResolution, SupportTicketStatus},
+		support_tickets
+	};
+	use migrations::{Migrator, MigratorTrait};
+	use sea_orm::{ColumnTrait, ConnectionTrait, Database, EntityTrait, QueryFilter};
+	use uuid::Uuid;
 
 	use super::{
 		clean_language,
+		clean_subject,
 		like_pattern,
 		parse_statuses,
 		parse_wait_cursor,
-		validate_resolution
+		resolve_or_wait,
+		validate_resolution,
+		without_tags
 	};
+	use crate::api::support::fix_wait::tests::Scratch;
+
+	#[tokio::test]
+	async fn staff_picking_bug_filed_waits_for_an_open_bug() {
+		let Some(scratch) = Scratch::open().await else {
+			return;
+		};
+		for (state, status) in [
+			("open", SupportTicketStatus::OnHold),
+			("closed_not_planned", SupportTicketStatus::Resolved)
+		] {
+			let ticket = scratch.ticket("'claimed'").await;
+			let contact = scratch.contact(&ticket).await;
+			scratch.issue(&ticket, state).await;
+			let (ticket, line) = resolve_or_wait(
+				&scratch.db,
+				&scratch.cipher,
+				&contact,
+				ticket,
+				(SupportResolution::BugFiled, None),
+				scratch.staff().await,
+				"Staff"
+			)
+			.await
+			.expect("test step");
+			assert_eq!(ticket.status, status);
+			assert!(line.is_some());
+		}
+	}
+
+	#[tokio::test]
+	async fn excluded_tags_leave_out_every_ticket_that_has_one() {
+		assert!(without_tags(" , ").is_none());
+		let Ok(url) = std::env::var("SUPPORT_TEST_DATABASE_URL") else {
+			return;
+		};
+		let db = Database::connect(url).await.expect("test step");
+		Migrator::up(&db, None).await.expect("test step");
+		let contact = Uuid::new_v4();
+		db.execute_unprepared(&format!(
+			"INSERT INTO support_contacts (id, discord_user_id) VALUES ('{contact}', \
+			 '{contact}'); INSERT INTO support_tickets (id, contact_id, source, status, \
+			 ai_disclosed, subject, tags) SELECT gen_random_uuid(), '{contact}', \
+			 'discord', 'closed', true, subject, tags FROM (VALUES ('none', \
+			 '{{}}'::text[]), ('spam', '{{spam}}'), ('both', '{{spam,beta}}'), ('beta', \
+			 '{{beta}}'), ('other', '{{other}}')) AS seed (subject, tags)"
+		))
+		.await
+		.expect("test step");
+		let left = async |raw: &str| {
+			let mut subjects: Vec<String> = SupportTickets::find()
+				.filter(support_tickets::Column::ContactId.eq(contact))
+				.filter(without_tags(raw).expect("test step"))
+				.all(&db)
+				.await
+				.expect("test step")
+				.into_iter()
+				.map(|ticket| ticket.subject)
+				.collect();
+			subjects.sort();
+			subjects
+		};
+		assert_eq!(left("spam").await, ["beta", "none", "other"]);
+		assert_eq!(left("spam, beta").await, ["none", "other"]);
+	}
 
 	#[test]
 	fn third_party_mod_needs_the_mod_name() {
@@ -1527,6 +1705,18 @@ mod tests {
 			validate_resolution(SupportResolution::ThirdPartyMod, Some("Sodium")).is_ok()
 		);
 		assert!(validate_resolution(SupportResolution::Fixed, None).is_ok());
+	}
+
+	#[test]
+	fn a_subject_is_one_short_line() {
+		assert_eq!(
+			clean_subject("  Crash on launch ").ok().as_deref(),
+			Some("Crash on launch")
+		);
+		assert!(clean_subject(&"ä".repeat(100)).is_ok());
+		for bad in ["", "  ", "two\nlines", "two\u{2028}lines", &"a".repeat(101)] {
+			assert!(clean_subject(bad).is_err(), "{bad:?}");
+		}
 	}
 
 	#[test]

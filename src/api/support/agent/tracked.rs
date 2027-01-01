@@ -705,7 +705,7 @@ pub(in crate::api::support) async fn keep_owed(
 		.map(Ok)
 }
 
-pub(super) async fn reply_waits(
+pub(in crate::api) async fn reply_waits(
 	db: &impl ConnectionTrait,
 	ticket_id: Uuid
 ) -> Result<bool, DbErr> {
@@ -2661,6 +2661,7 @@ mod tests {
 					agent_run_id: None,
 					keep_status: false,
 					offers_fix: false,
+					reply_to_id: None,
 					files_ask: None,
 					split_lines: false
 				})

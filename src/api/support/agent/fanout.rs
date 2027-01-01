@@ -29,6 +29,7 @@ use crate::api::{
 		agent::{
 			handoff::{self, Handoff, hand_off, stop_gathering},
 			pacing,
+			recovery,
 			turns::{asks_for_person, lock_ticket}
 		},
 		alerts,
@@ -41,7 +42,8 @@ use crate::api::{
 	}
 };
 
-const ENABLED_KEY: &str = "support_agent.enabled";
+pub(super) const ENABLED_KEY: &str = "support_agent.enabled";
+pub(super) const BREAKER_REASON: &str = "circuit_breaker";
 const RELEASE_BATCH: u64 = 500;
 
 pub(super) async fn failed_twice(
@@ -52,7 +54,8 @@ pub(super) async fn failed_twice(
 	let mut select = SupportAgentTurns::find()
 		.select_only()
 		.column(support_agent_turns::Column::Failed)
-		.filter(support_agent_turns::Column::TicketId.eq(ticket_id));
+		.filter(support_agent_turns::Column::TicketId.eq(ticket_id))
+		.filter(support_agent_turns::Column::Filing.eq(false));
 	if let Some(since) = since {
 		select = select.filter(support_agent_turns::Column::StartedAt.gt(since));
 	}
@@ -99,7 +102,8 @@ async fn breaker(state: &ApiState) -> SupportResult<()> {
 		.filter(support_agent_turns::Column::EndedAt.is_not_null())
 		.filter(Expr::cust("NOT (outcome = 'error' AND NOT failed)"))
 		.filter(support_agent_turns::Column::ScreeningError.eq(false))
-		.filter(support_agent_turns::Column::SkipBreaker.eq(false));
+		.filter(support_agent_turns::Column::SkipBreaker.eq(false))
+		.filter(support_agent_turns::Column::Filing.eq(false));
 	if let Some(since) = enabled_since(db).await? {
 		select = select.filter(support_agent_turns::Column::EndedAt.gt(since));
 	}
@@ -115,7 +119,7 @@ async fn breaker(state: &ApiState) -> SupportResult<()> {
 	history::system_change(
 		state,
 		json!({ "support_agent": { "enabled": false } }),
-		"circuit_breaker",
+		BREAKER_REASON,
 		Map::new()
 	)
 	.await?;
@@ -123,13 +127,13 @@ async fn breaker(state: &ApiState) -> SupportResult<()> {
 		failed_turns = trip,
 		"The support agent circuit breaker turned the agent off"
 	);
+	release_all(state, BREAKER_REASON).await;
 	pacing::raise(
 		state,
 		alerts::AGENT_CIRCUIT_BREAKER,
-		json!({ "failed_turns": trip })
+		json!({ "failed_turns": trip, "retry_at": recovery::next_retry(db).await? })
 	)
 	.await?;
-	release_all(state, "circuit_breaker").await;
 	Ok(())
 }
 
